@@ -154,5 +154,7 @@ crossing capture edge x read pairing validated by the read leveling, read word s
 1MB BIST, PHY init sequence replay retries. NV12 falls back to the test pattern if the DRAM init
 failed. Leveling scans one module at a time (the other one at its current setting): scanning both
 together through the bad delays found the same settings but left the controller read path failing
-(DFII still OK). `software/dram.py` stays for bring-up/debug (do not run it while the firmware init
+(DFII still OK). The scan ends on failing delays: on a unit passing delays 1-4 of 0-7, every read failed after it,
+also at the good delay re-applied. A few accesses at delay 0, then the leveled settings again, recover the read path
+(`resync`, `firmware/sdram.c`). `software/dram.py` stays for bring-up/debug (do not run it while the firmware init
 runs: shared CSRs).

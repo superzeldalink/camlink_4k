@@ -58,8 +58,8 @@ The FPGA sits between the HDMI receiver and the USB chip, so everything on the v
   crop, color, audio, test patterns, standalone boot from flash.
 - Latency: device ~1 ms after a line arrives; with the low latency viewer (rows drawn as they
   arrive, direct display) the remaining latency is the phase between the source and display scans.
-- Next: variable refresh alignment, low latency NV12 (reader chasing the writer), 1080p120
-  (fits the GPIF/USB bandwidth in NV12/M420), device timestamps.
+- Next: variable refresh alignment, low latency NV12 (reader chasing the writer),
+  device timestamps. 1080p120 NV12: done in this fork.
 
 ### MS2109: configuration of a fixed chip (not done, feasible within limits)
 

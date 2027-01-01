@@ -40,9 +40,9 @@ python3 camlink_flash.py try     --backup stock.bin --fx3 fx3.img --bit camlink_
 ```
 
 - The files are those of release `2026_10_12`; anything else needs `--allow-unknown-images` (e.g. an
-  `fx3.img` built from this branch).
+  `fx3.img` built from this fork).
 - On the tested card, the DRAM leveling of that release's `fx3.img` failed (no NV12 video). The firmware of
-  this branch works there. **Do not `finish` with a firmware that has not been tested with `try`.**
+  this fork works there. **Do not `finish` with a firmware that has not been tested with `try`.**
 - After a power up, the first `try` often does not come back: run it again (not understood).
 
 Use at your own risk: a mistake here can leave the card unusable.

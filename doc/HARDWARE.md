@@ -95,9 +95,51 @@ FX3 GPIO58/59 (I2C master), FPGA `P18`/`P19`, IT6802 `PCSCL`/`PCSDA`.
   (earlier) video breaks; from DDR cells switching at the falling edge (later) the words shift by
   one. The window is narrow: on some placements the slowest line (DQ[29]) corrupts rare audio
   samples (the default build seed is chosen bit exact). Open item: IO register + output delay
-  (DELAYF, runtime sweep to measure the window) for a placement independent DQ timing.
+  (DELAYF, runtime sweep to measure the window) for a placement independent DQ timing. Seen with the
+  `2026_10_12` release bitstream on a unit: see [Audio clicks](#audio-clicks-dq29).
 - The FPGA must not drive CTL1/CTL4 (FX3 FLAG outputs): per-pin output enables (a single TSTriple
   `oe` drove all CTL pins until 5851a2d).
+
+### Audio clicks (DQ[29])
+
+With the `2026_10_12` bitstream at 100.8MHz, one unit read DQ[29] as 0 now and then. In the audio
+words this is bit 13 of the right channel: the sample is off by exactly -8192 (-0.25 of full scale), heard as
+clicks on the right.
+
+| Bus clock (`div_x2`) | Used for (auto)           | Clicks recorded (Switch 2)          |
+|----------------------|---------------------------|-------------------------------------|
+| 80.64MHz (10)        | 1080p60, 720p120 and less | 0 in 26 s (1080p60)                 |
+| 89.6MHz (9)          | 1440p60                   | 0 in 24 s (47 in 18 s at 100.8MHz)  |
+| 100.8MHz (8)         | 2160p30, 1080p120         | repaired by the firmware            |
+
+- The clock follows the mode requested by the host, not the input (`streams_clock`, `firmware/uvc.c`).
+- Repair (`firmware/audio_fix.h`), above 80.64MHz: a right sample with bit 13 at 0 that fits its neighbours only with the
+  bit set gets it back. Measured at 100.8MHz: 167 repairs in 20 s, no click heard. No added latency.
+- To repair, the audio buffers go through the CPU: one descriptor ring per side (FPGA -> CPU, CPU -> USB). A single
+  ring with a CPU consumer is not taken by the USB socket (silence).
+- Only the audio is repaired. The video uses the same line: a rare wrong pixel is possible at 100.8MHz.
+
+### Vendor requests added
+
+| Request | Direction | Use                                                                                  |
+|---------|-----------|--------------------------------------------------------------------------------------|
+| `0x7A`  | OUT       | Cb/Cr order, value: 0 auto, 1 natural, 2 swapped.                                    |
+| `0x7B`  | OUT       | `FREEZE_LOG=1` builds: save the records to SRAM, reboot to the USB bootloader.       |
+| `0x7C`  | OUT       | Bus clock, value: 0 auto, 8-16 `div_x2`; index: pin drive, 0 unchanged, 1-4.         |
+| `0x7D`  | IN        | Audio repair counters (4x32-bit): packets, repaired, consumer full, bad sizes.       |
+| `0x7E`  | OUT       | Audio repair, value: 0 off (next audio start), 1 fast bus clocks (default), 2 always. |
+
+`0x75` (stats) also returns the USB rescues and the registers found at the last one (6x32-bit).
+
+### USB freeze on mode switches
+
+Seen after host mode switches: every control request with a data reply times out, video and audio stop, the
+card stays on the bus. One freeze was recorded: egress underrun on the video endpoint (`UIB_INTR` = 0x1800,
+`EEPM_CS` endpoint 1), after which EP0 and audio, which share the block, are stuck too.
+
+The firmware now pauses the endpoint (NRDY/NAK) before its DMA is aborted. No freeze in the 12 stream starts counted
+since, which is **not enough to call it fixed**. The card can still be frozen from the host while streaming: seen
+after a 1.5KB memory read (request `0x01`), and after stopping the audio USB socket by hand. `make FREEZE_LOG=1` builds a diagnostic firmware (`firmware/freezelog.h`).
 
 ## IT6802 (from bring-up + public reference driver knowledge)
 
@@ -108,6 +150,22 @@ FX3 GPIO58/59 (I2C master), FPGA `P18`/`P19`, IT6802 `PCSCL`/`PCSDA`.
 - Output modes (`0x51`/`0x65`): 24-bit SDR up to ~162MHz; 4K30 requires the 0.5x PCLK dual-edge
   (DDR) mode (148.5MHz, data on both edges). 8-bit per channel on QE[11:4]/[23:16]/[35:28],
   matching the 24 wired lines (B, G, R for RGB).
+
+- Cb/Cr order of YCbCr sources (4:2:2 output), seen with a MacBook: exchanged at 148.5MHz (1080p60) and 241.5MHz
+  (1440p60), natural at 297MHz (1080p120, 2160p30). The firmware swaps below 270MHz: the exact limit is a guess.
+
+### EDID seen by the source
+
+On the tested unit, the source does not read the IT6802 EDID RAM filled by the firmware, but a separate 256-byte
+memory on the HDMI side, which keeps the stock EDID:
+
+- Neither the FX3 nor our gateware reaches it: 0x50 does not answer on the internal I2C bus.
+- The stock firmware does, after setting its FPGA registers `0x16`/`0x17`.
+- With the IT6802 RAM enabled on DDC as well (register `0xC0` bits 0-1 cleared), both answer together and the source
+  reads a mix of the two.
+
+So the modes of `software/edid.py` are not offered by this unit unless that memory is changed (permanent, no tool
+provided here) or the source is given another EDID. Whether other units behave the same is not known.
 
 ## Flash Layout (stock)
 

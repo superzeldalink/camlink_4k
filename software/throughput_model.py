@@ -50,6 +50,9 @@ class Mode:
 MODES = {
     "2160p30-m420": Mode("3840x2160@30 M420", 3840, 2160, 4400, 2250, 30, 12),
     "1080p60-yuy2": Mode("1920x1080@60 YUY2", 1920, 1080, 2200, 1125, 60, 16),
+    "1080p60-nv12":  Mode("1920x1080@60 NV12",  1920, 1080, 2200, 1125,  60, 12),
+    "1440p60-nv12":  Mode("2560x1440@60 NV12",  2560, 1440, 2720, 1481,  60, 12),
+    "1080p120-nv12": Mode("1920x1080@120 NV12", 1920, 1080, 2200, 1125, 120, 12),
 }
 
 # GPIF Model ---------------------------------------------------------------------------------------
@@ -86,6 +89,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--mode", default="2160p30-m420", choices=MODES.keys())
+    parser.add_argument("--pclk", default=[96, 100.8], type=float, nargs="+", help="PCLK (MHz).")
     args = parser.parse_args()
     mode = MODES[args.mode]
     print(f"{mode.name}: {mode.average_mbs:.0f} MB/s average, "
@@ -100,7 +104,7 @@ def main():
         (True,  1,  256),
         (True,  4,  256),
     ]
-    for pclk in (96e6, 100.8e6):
+    for pclk in [1e6*p for p in args.pclk]:
         for buf in (16384, 32768):
             for audio, batch, sg in audio_configs:
                 r = gpif_budget(mode,

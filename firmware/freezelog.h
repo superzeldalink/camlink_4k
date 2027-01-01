@@ -4,7 +4,7 @@
  *
  * Freeze records (diagnostic builds, `make FREEZE_LOG=1`): events and USB registers, copied to the
  * top of the SRAM when the control endpoint stops answering. The FX3 then reboots to its USB
- * bootloader, which can read the SRAM back (diagnostics/freeze_read.py). Records only: nothing here
+ * bootloader, which can read the SRAM back. Records only: nothing here
  * tries to repair the USB state.
  */
 #ifndef FREEZELOG_H

@@ -28,6 +28,34 @@ hardware:
 > only (`0fd9:0066`/`0067`); the Cam Link 4K MK.2 (`0fd9:007b`) and Rev.3 (`0fd9:00a1`) are
 > different designs.
 
+## This fork
+
+Fork of [enjoy-digital/camlink_4k](https://github.com/enjoy-digital/camlink_4k). Firmware (FX3) changes, used
+with the unmodified bitstream of release `2026_10_12`:
+
+- **More NV12 modes**: 2560x1440p60, 1920x1080p120 and 1280x720p120.
+- **DRAM**: read path resynchronized after leveling (NV12 did not work at all on the tested unit).
+- **Audio**: lost bits on a slow FPGA -> FX3 line (clicks) avoided with a slower bus where the mode allows it, and
+  repaired otherwise ([doc/HARDWARE.md](doc/HARDWARE.md#audio-clicks-dq29)).
+- **Colours**: red/blue no longer exchanged with YCbCr sources at 1080p60 and 1440p60.
+- **USB**: the video endpoint is paused before a mode switch cuts it off (freezes).
+- **macOS**: backup and flash tools ([software/macos](software/macos)).
+
+| NV12 mode | Tested with                     |
+|-----------|---------------------------------|
+| 1080p60   | Nintendo Switch 2, MacBook      |
+| 1440p60   | Nintendo Switch 2, MacBook      |
+| 1080p120  | MacBook                         |
+| 2160p30   | MacBook                         |
+| 720p120   | -                               |
+
+**Sources may not see the new modes.** On the tested unit, they read the EDID from a separate memory that this
+firmware cannot write, and that still held the stock EDID ([doc/HARDWARE.md](doc/HARDWARE.md#edid-seen-by-the-source)).
+
+> **Experimental**: tested on a single Cam Link 4K, on macOS, with the firmware running from RAM only (never booted
+> from the flash). Long sessions and repeated mode switches are not validated, and after a power up the
+> firmware usually has to be loaded twice (not understood).
+
 ## Inside
 
 | Vendor code out | HDMI → DDR3 → USB |
@@ -91,6 +119,7 @@ at 1:4 to LiteDRAM (#408, #409, #410 merged) and LiteX-Boards (#866 merged), see
 - [doc/ROADMAP.md](doc/ROADMAP.md): improvements and new features.
 - [doc/BENCHMARK.md](doc/BENCHMARK.md), [doc/THROUGHPUT.md](doc/THROUGHPUT.md): stock comparison, USB/GPIF throughput.
 - [doc/upstream](doc/upstream): LiteDRAM/LiteX-Boards contributions.
+- [software/macos/README.md](software/macos/README.md): backup and flash tools for macOS.
 
 ## Getting started
 
@@ -101,7 +130,8 @@ at 1:4 to LiteDRAM (#408, #409, #410 merged) and LiteX-Boards (#866 merged), see
 
 ### Requirements
 
-- Linux host (host tools, viewer and udev rules are Linux only).
+- Linux host (host tools, viewer and udev rules are Linux only). On macOS: see
+  [software/macos](software/macos) for backup, RAM load and flash.
 - FPGA: [LiteX](https://github.com/enjoy-digital/litex), [LiteDRAM](https://github.com/enjoy-digital/litedram)
   and Migen (`litex_setup.py --init --install`, LiteDRAM with #408-#410, e.g. master), Yosys, nextpnr-ecp5 and
   Project Trellis (e.g. [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build)).
@@ -120,9 +150,13 @@ at 1:4 to LiteDRAM (#408, #409, #410 merged) and LiteX-Boards (#866 merged), see
 make -C firmware                    # FX3 firmware (uses build/csr.csv: build the gateware first).
 make -C software/viewer                 # Low latency viewer (optional).
 python3 -m pytest test                  # Simulation and host tests (~20 min).
+bash tests/run.sh                       # Host tests of this fork's firmware changes (clang, no hardware).
 ```
 
 ### Install
+
+> The releases are those of the original project: they do **not** include the changes of this fork, which has to be
+> built from source (FX3 firmware only, the bitstream is unchanged).
 
 Release binaries (FX3 firmware, ECP5 bitstream, CSR map) are on the
 [Releases](https://github.com/enjoy-digital/camlink_4k/releases) page; the host tool only needs
@@ -174,6 +208,10 @@ LiteX): `python3 software/validate.py`.
 
 - 4K is 30 fps maximum (IT6802 HDMI 1.4 receiver); 4K30 as NV12 (through the DDR3 frame buffer,
   up to one more frame of latency) or M420; native 4K YUY2 does not fit USB 3 bandwidth.
+- 1440p is 60 fps maximum: 1440p120 exceeds the HDMI receiver and the GPIF bus.
+- New modes only visible to the source if it reads the firmware's EDID (see [This fork](#this-fork)).
+- The audio repair does not cover the video: at the full bus speed (2160p30, 1080p120), a rare wrong pixel is possible on
+  a unit with a slow line.
 - No HDCP sources.
 - USB VID/PID: pid.codes test PID `1209:0001` (selected by product string, a dedicated PID is to be
   requested).
@@ -199,7 +237,8 @@ for attribution and remain the property of their owners.
 ## License
 
 BSD-2-Clause, see [LICENSE](LICENSE). Third-party parts: `firmware/rdb/` register definitions
-are MIT (Marcus Comstedt, fx3lafw, see [LICENSES](LICENSES)); `doc/pinout.csv` derives from the
+are MIT (Marcus Comstedt, fx3lafw, see [LICENSES](LICENSES)); `software/macos` is MIT (Chaz Schlarp,
+cl4k-fwtool, for the backup, the image handling and the stock protocol); `doc/pinout.csv` derives from the
 apertus/Greg Davill board netlist.
 
 Custom work, 15+ years of FPGA: [enjoy-digital.fr](https://enjoy-digital.fr).

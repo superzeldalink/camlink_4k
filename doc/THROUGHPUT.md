@@ -39,3 +39,18 @@ Conclusions:
 - Without DRAM the USB link must sustain ~389MB/s during active lines (373MB/s average), close to
   the FX3 bulk limit. The DDR3 1:4 path (doc/DRAM.md) used as a frame FIFO brings it down to the
   373MB/s average (vertical blanking used) - one more reason for the DRAM work, for M420 too.
+
+## Bus clock per mode
+
+The bus runs slower when the mode allows it (why: [HARDWARE.md](HARDWARE.md#audio-clicks-dq29)). Margins from the model
+(32KB buffers, 4 audio packets per switch, switch_guard 256):
+
+| NV12 mode     | Average  | 80.64MHz | 89.6MHz  | 100.8MHz  |
+|---------------|----------|----------|----------|-----------|
+| 1920x1080@60  | 187 MB/s | **39%**  | 45%      | 51%       |
+| 2560x1440@60  | 332 MB/s | -6.6%    | **4.0%** | 14.7%     |
+| 1920x1080@120 | 373 MB/s | -21.4%   | -9.3%    | **2.8%**  |
+| 3840x2160@30  | 373 MB/s | -21.4%   | -9.3%    | **2.8%**  |
+
+Bold: clock used by the firmware. Reproduce: `throughput_model.py --mode 1440p60-nv12 --pclk 80.64 89.6 100.8`.
+On hardware at 89.6MHz, 1440p60: 1,204 frames in 20 s, none dropped.

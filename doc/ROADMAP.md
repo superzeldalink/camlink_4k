@@ -52,7 +52,7 @@ firmwares, switching in a few seconds and without writing the flash.
 | Low-latency mode                | Done    | Lines streamed as received, no frame buffering at 1080p (frame to application 19 ms vs 46 ms stock), latency tools and low latency viewer ([LATENCY.md](LATENCY.md)). |
 | Fixed output mode               | Partial | Any input delivered in the requested mode (downscale, letterbox, center crop): OBS scenes and calls do not break on input changes. No frame rate conversion. |
 | 4K crop / zoom                  | Done    | Pixel-exact 1080p window anywhere in a 4K desktop (`camlink.py crop x y`, UVC Extension Unit). |
-| Host-programmable EDID          | Partial | Own EDID (`software/edid.py`, 1080p60 + 2160p30) compiled into the firmware and loaded into the IT6802 EDID RAM at startup; runtime programming, extra modes (1440p, 1080p120) and EDID cloning are open. |
+| Host-programmable EDID          | Partial | Own EDID (`software/edid.py`, 1080p60, 1440p60, 1080p120, 2160p30) compiled into the firmware and loaded into the IT6802 EDID RAM at startup, but not what the source reads on a tested unit ([HARDWARE.md](HARDWARE.md#edid-seen-by-the-source)); runtime programming and EDID cloning are open. |
 | Input information for apps      | Partial | Resolution, frame rate, colour space through the UVC Extension Unit (`uvc_xu.py info`) and `camlink.py hdmi-status`; audio format and hotplug events are open. |
 | Accurate timestamps             | Partial | PTS/SCR from the FPGA clock in the UVC headers; A/V sync not characterized. |
 | Colour controls                 | Partial | Brightness/contrast/saturation (UVC Processing Unit), RGB range (`camlink.py range`); levels and LUT are open. |

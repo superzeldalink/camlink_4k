@@ -27,8 +27,8 @@ Commit/Push**. The stock firmware can be restored at any time from the flash bac
 Phase 9 detail: done: low latency line streaming (`doc/LATENCY.md`), low latency viewer
 (`software/viewer`), scaling (2x2 box downscale, letterbox, center crop), 4K crop (UVC Extension
 Unit), colour controls (brightness/contrast/saturation, RGB range), input info (Extension Unit),
-link stats (`camlink.py stats`), hardware self-test (`software/validate.py`). Open: extra modes
-and EDIDs (1440p, 1080p120), P010/RGB formats.
+link stats (`camlink.py stats`), hardware self-test (`software/validate.py`), NV12 1440p60/1080p120/720p120
+(this fork, 720p120 untested). Open: EDID seen by the source (`doc/HARDWARE.md`), P010/RGB formats.
 
 ## Debug / Control Path
 
@@ -40,7 +40,7 @@ and EDIDs (1440p, 1080p120), P010/RGB formats.
 ## Beyond Stock: Ideas
 
 - Low latency mode: slice/line based streaming without full frame buffering.
-- Modes: 1440p, 4K->1080p60 scaling, custom EDIDs, 1080p120 within 300MHz TMDS.
+- Modes: 4K->1080p60 scaling, custom EDIDs.
 - Formats: NV12/YUY2/P010/RGB24, full range/limited range control, correct colorimetry.
 - Frame timestamps, dropped frames/stats counters, input info exposed through UVC controls.
 - Test pattern / self-test mode, latency measurement tool, recovery/update tool.
