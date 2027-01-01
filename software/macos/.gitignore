@@ -1,0 +1,6 @@
+# Flash backups contain the serial number of the card and copyrighted firmware.
+*.bin
+*.unverified
+*.img
+*.bit
+__pycache__/
