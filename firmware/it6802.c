@@ -223,16 +223,32 @@ static void it6802_update_colorspace(int force)
 #define REG_AUD_STATUS 0xb3
 #define AUD_PRESENT    (1 << 3)
 
+/* The presence bit also flickers with a running stream (MacBook source), and each reset stops the I2S
+ * output for ~11ms: only reset when the FPGA mostly generated silence since the previous poll (no I2S
+ * samples), or when it cannot tell (audio stream off, CSR errors). */
 static void it6802_update_audio(void)
 {
-    static uint8_t present;
+    static uint8_t  present, pending;
+    static uint32_t samples, silences;
     uint8_t aud = 0;
 
+    if (pending) {
+        uint32_t n = 0, s = 0;
+        int err = fpga_csr_read(CSR_AUDIO_SAMPLES, &n) || fpga_csr_read(CSR_AUDIO_SILENCES, &s);
+        n -= samples;
+        s -= silences;
+        if (err || pending == 2 || n == 0 || s > n/2) {
+            it6802_write(0, REG_RST_CTRL, RST_AUDIO);
+            it6802_write(0, REG_RST_CTRL, 0);
+        }
+        pending = 0;
+    }
     if (it6802_read(0, REG_AUD_STATUS, &aud))
         return;
     if ((aud & AUD_PRESENT) && !present) {
-        it6802_write(0, REG_RST_CTRL, RST_AUDIO);
-        it6802_write(0, REG_RST_CTRL, 0);
+        /* Checked at the next poll (pending = 2: counters not read, reset anyway). */
+        pending = (fpga_csr_read(CSR_AUDIO_SAMPLES, &samples) ||
+                   fpga_csr_read(CSR_AUDIO_SILENCES, &silences)) ? 2 : 1;
     }
     present = !!(aud & AUD_PRESENT);
 }

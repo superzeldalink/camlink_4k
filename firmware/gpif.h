@@ -20,16 +20,26 @@
 #define GPIF_DMA_BUF_COUNT (320*1024/GPIF_DMA_BUF_SIZE)
 #endif
 
+#define GPIF_CLK_DIV_X2_SLOW 10 /* 80.6MHz: 2.5ns more for the slowest DQ line (DQ[29]). */
+#define GPIF_CLK_DIV_X2_MID  9 /* 89.6MHz: 1.2ns more, still carries 1440p60 NV12 (~3% spare). */
 #define GPIF_CLK_DIV_X2    8   /* PIB clock = SYS_CLK*2/8 = 100.8MHz (96MHz with FX3_PLL_FBDIV=20). */
 #define GPIF_FLAG_OMEGA    16  /* EMPTY_FULL_TH0 (active low in the FPGA). */
 #define GPIF_AFLAG_OMEGA   17  /* EMPTY_FULL_TH1 (audio, active low in the FPGA). */
 #define GPIF_AUDIO_BUF_SIZE  192 /* 1ms of 48kHz stereo 16-bit. */
 #define GPIF_AUDIO_BUF_COUNT 8 /* Room for audio batches (FPGA audio_batch packets per switch). */
+#define GPIF_AUDIO_FIX_COUNT 16 /* With the repair: buffers come back one service later. */
 
 void gpif_stream_start(int video, int audio);
 void gpif_stream_stop(void);
+void gpif_clock(int div_x2, int drive); /* Bus clock = SYS_CLK*2/div_x2, drive: 0 unchanged, 1-4. */
 int  gpif_stream_running(void);
 void gpif_thread_restart(int thread, int enable); /* 0: video, 1: audio. */
+/* Audio packets go through the CPU, which repairs the slow DQ line's errors (audio_fix.h).
+ * Mode: 0: no CPU (automatic DMA), 1: repair at the fast bus clocks (default), 2: always. 0 <-> 1/2: from the next
+ * audio start. */
+void gpif_audio_mode(int mode);
+void gpif_audio_service(void);
+extern volatile uint32_t gpif_audio_stats[4]; /* packets, repaired samples, consumer full, bad sizes. */
 void gpif_stream_status(uint32_t *status);
 
 #endif /* GPIF_H */

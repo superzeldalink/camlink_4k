@@ -232,6 +232,27 @@ static void warmup(void)
     hardware_control();
 }
 
+/* DQSBUF read path resync: the scan ends on failing delays, which can leave the read path out of sync
+ * (seen on a unit passing delays 1-4 of 0-7: every read failed after the scan, also at the good
+ * delay re-applied). Accesses at delay 0, then back to the leveled settings, recover it. */
+static void resync(void)
+{
+    uint32_t pattern[SDRAM_PHASES], data[SDRAM_PHASES];
+    for (int m = 0; m < SDRAM_MODULES; m++) {
+        set_bitslip(1 << m, sdram_status.bitslip[m]);
+        set_delay(1 << m, 0);
+    }
+    for (int i = 0; i < 2; i++) {
+        for (int n = 0; n < SDRAM_PHASES; n++)
+            pattern[n] = rng();
+        write_read(pattern, data, 8*i);
+    }
+    for (int m = 0; m < SDRAM_MODULES; m++) {
+        set_bitslip(1 << m, sdram_status.bitslip[m]);
+        set_delay(1 << m, sdram_status.delay[m]);
+    }
+}
+
 /* Per module (the other modules left at their current settings, as `dram.py`/the BIOS: scanning
  * all the modules together through the bad delays found the same settings but left the controller
  * read path failing on hardware): bitslip x delay scan, best bitslip and center of the longest
@@ -276,10 +297,8 @@ static int read_leveling(void)
         set_delay(1 << m, sdram_status.delay[m]);
     }
     /* Re-apply all the modules (a module's setting was lost while the next was scanned). */
-    for (int m = 0; m < SDRAM_MODULES && !ret; m++) {
-        set_bitslip(1 << m, sdram_status.bitslip[m]);
-        set_delay(1 << m, sdram_status.delay[m]);
-    }
+    if (!ret)
+        resync();
     hardware_control();
     return ret;
 }

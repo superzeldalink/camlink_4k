@@ -46,16 +46,18 @@ def _text(text):
 # Timings ------------------------------------------------------------------------------------------
 
 DTD_1080P60 = _dtd(148500, 1920, 280, 88, 44, 1080, 45, 4, 5, 480, 270)
+DTD_1440P60 = _dtd(241500, 2560, 160, 48, 32, 1440, 41, 3, 5, 480, 270, hpol=1, vpol=0) # CVT-RB.
 DTD_2160P30 = _dtd(297000, 3840, 560, 176, 88, 2160, 90, 8, 10, 480, 270)
 
-# CEA VICs (native first): 1080p60, 1080p50/30/25/24, 720p60/50, 480p60, 576p50 (+ 4K30/25/24).
+# CEA VICs (native first): 1080p60, 1080p50/30/25/24, 720p60/50, 480p60, 576p50
+# (+ 4K30/25/24, 1080p120).
 VICS    = [16 | 0x80, 31, 34, 33, 32, 4, 19, 3, 18]
-VICS_4K = [95, 94, 93]
+VICS_4K = [95, 94, 93, 63]
 
 # EDID ---------------------------------------------------------------------------------------------
 
 def generate_edid(name="CamLink 4K", manufacturer="LCL", product=0x0001, serial=1,
-    max_tmds_mhz=300, with_4k=False):
+    max_tmds_mhz=300, with_4k=True):
     """Generate the 256-byte EDID (base block + CEA-861 extension)."""
     # Base block.
     max_pclk = (max_tmds_mhz if with_4k else 170)//10 # Range limits max pixel clock (10MHz).
@@ -74,9 +76,9 @@ def generate_edid(name="CamLink 4K", manufacturer="LCL", product=0x0001, serial=
     base += bytes([0xd1, 0xc0, 0x81, 0xc0, 0x81, 0x00, 0x01, 0x01,
                    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01])
     base += DTD_1080P60
-    base += DTD_2160P30 if with_4k else _descriptor(0x10, bytes(13)) # Dummy descriptor.
+    base += DTD_1440P60 if with_4k else _descriptor(0x10, bytes(13)) # Dummy descriptor.
     base += _descriptor(0xfc, _text(name))                           # Monitor name.
-    base += _descriptor(0xfd, bytes([24, 61, 15, 136, max_pclk, 0, 0x0a]) + b" "*6) # Range limits.
+    base += _descriptor(0xfd, bytes([24, 121 if with_4k else 61, 15, 136, max_pclk, 0, 0x0a]) + b" "*6) # Range limits.
     base += bytes([1])                                               # 1 extension.
     base += bytes([_checksum(base)])
     assert len(base) == 128
@@ -86,12 +88,18 @@ def generate_edid(name="CamLink 4K", manufacturer="LCL", product=0x0001, serial=
     video = bytes([0x40 | len(vics)]) + bytes(vics)
     audio = bytes([0x20 | 3, 0x09, 0x04, 0x07])         # LPCM, 2ch, 48/44.1/32kHz, 16/20/24-bit.
     spk   = bytes([0x80 | 3, 0x01, 0x00, 0x00])         # Speakers: FL/FR.
-    tmds  = max_tmds_mhz if with_4k else 165
-    vsdb  = bytes([0x60 | 7, 0x03, 0x0c, 0x00, 0x10, 0x00, 0x00, tmds//5]) # HDMI, phys 1.0.0.0.
+    if with_4k:
+        # HDMI 1.4, phys 1.0.0.0, max TMDS clock, HDMI VICs 1/2/3 (2160p30/25/24).
+        vsdb = bytes([0x60 | 13, 0x03, 0x0c, 0x00, 0x10, 0x00, 0x00, max_tmds_mhz//5,
+                      0x20, 0x00, 0x60, 1, 2, 3])
+    else:
+        vsdb = bytes([0x60 | 7, 0x03, 0x0c, 0x00, 0x10, 0x00, 0x00, 165//5]) # HDMI, phys 1.0.0.0.
     dbc   = video + audio + spk + vsdb
     ext   = bytes([0x02, 0x03, 4 + len(dbc), 0x70])      # CEA v3, underscan/audio/YCbCr444/422.
     ext  += dbc
     ext  += DTD_1080P60
+    if with_4k:
+        ext += DTD_2160P30
     ext  += bytes(127 - len(ext))
     ext  += bytes([_checksum(ext)])
     assert len(ext) == 128

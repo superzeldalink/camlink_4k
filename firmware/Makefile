@@ -15,6 +15,10 @@ CFLAGS += -I. -MMD -MP -DGIT_VERSION=\"$(VERSION)\"
 # FX3 PLL: 20 = 384MHz, 21 = 403.2MHz (default: GPIF at 100.8MHz for 4K30 M420).
 PLL_FBDIV ?= 21
 CFLAGS += -DFX3_PLL_FBDIV=$(PLL_FBDIV)
+# Diagnostic build: freeze records (freezelog.h).
+ifdef FREEZE_LOG
+CFLAGS += -DFREEZE_LOG
+endif
 ifdef NO_FLASH_BOOT
 CFLAGS += -DNO_FLASH_BOOT
 endif
@@ -23,7 +27,7 @@ DMA_BUF_SIZE ?= 32768
 CFLAGS += -DGPIF_DMA_BUF_SIZE=$(DMA_BUF_SIZE)
 LDFLAGS = -nostartfiles -static -T fx3.ld -Wl,--gc-sections -Wl,-Map,$(BUILD)/fx3.map
 
-OBJS = start.o fx3.o usb.o usb_desc.o fpga.o i2c.o gpif.o fpga_ctrl.o sdram.o uvc.o it6802.o spi_flash.o main.o
+OBJS = start.o fx3.o usb.o usb_desc.o fpga.o i2c.o gpif.o fpga_ctrl.o sdram.o uvc.o it6802.o spi_flash.o freezelog.o main.o
 OBJS := $(addprefix $(BUILD)/,$(OBJS))
 
 all: $(BUILD)/fx3.img

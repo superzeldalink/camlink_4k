@@ -362,6 +362,58 @@ void dma_fill_through(uint16_t d, uint32_t prod_socket, uint32_t cons_socket,
         wrchain, rdchain);
 }
 
+void dma_fill_to_cpu(uint16_t d, uint32_t prod_socket, volatile void *buffer, uint16_t size, uint16_t next)
+{
+    /* Manual channel, first half: producer socket -> CPU (IP 0x3f, as in dma_transfer_write). */
+    dma_fill_descriptor(d, (uint32_t)(uintptr_t)buffer,
+        FX3_DSCR_SYNC_EN_PROD_INT   |
+        FX3_DSCR_SYNC_EN_PROD_EVENT |
+        (DMA_SCK_IP(prod_socket)  << FX3_DSCR_SYNC_PROD_IP_SHIFT) |
+        (DMA_SCK_NUM(prod_socket) << FX3_DSCR_SYNC_PROD_SCK_SHIFT) |
+        FX3_DSCR_SYNC_EN_CONS_INT   |
+        FX3_DSCR_SYNC_EN_CONS_EVENT |
+        (0x3fUL << FX3_DSCR_SYNC_CONS_IP_SHIFT),
+        size & FX3_DSCR_SIZE_BUFFER_SIZE_MASK, next, next);
+}
+
+void dma_fill_from_cpu(uint16_t d, uint32_t cons_socket, volatile void *buffer, uint16_t size, uint16_t next)
+{
+    /* Manual channel, second half: CPU -> consumer socket (as in dma_transfer_read). A socket does not take
+     * a buffer whose descriptor names another consumer (seen on the card), hence one descriptor per side. */
+    dma_fill_descriptor(d, (uint32_t)(uintptr_t)buffer,
+        FX3_DSCR_SYNC_EN_PROD_INT   |
+        FX3_DSCR_SYNC_EN_PROD_EVENT |
+        (0x3fUL << FX3_DSCR_SYNC_PROD_IP_SHIFT) |
+        FX3_DSCR_SYNC_EN_CONS_INT   |
+        FX3_DSCR_SYNC_EN_CONS_EVENT |
+        (DMA_SCK_IP(cons_socket)  << FX3_DSCR_SYNC_CONS_IP_SHIFT) |
+        (DMA_SCK_NUM(cons_socket) << FX3_DSCR_SYNC_CONS_SCK_SHIFT),
+        size & FX3_DSCR_SIZE_BUFFER_SIZE_MASK, next, next);
+}
+
+uint32_t dma_descriptor_size(uint16_t d)
+{
+    cache_clean_dcache_line(DMA_DESCRIPTOR(d)); /* Clean first: two descriptors per cache line. */
+    cache_invalidate_dcache_line(DMA_DESCRIPTOR(d));
+    return DMA_DESCRIPTOR(d)->size;
+}
+
+/* CPU as the producer: the buffer of d is filled, tell the consumer. */
+void dma_commit(uint32_t cons_socket, uint16_t d, uint32_t size)
+{
+    DMA_DESCRIPTOR(d)->size = size | FX3_DSCR_SIZE_BUFFER_OCCUPIED;
+    cache_clean_dcache_line(DMA_DESCRIPTOR(d));
+    reg_write(cons_socket + FX3_EVENT, FX3_EVENT_EVENT_TYPE | d);
+}
+
+/* CPU as the consumer: the buffer of d is free again, tell the producer. */
+void dma_release(uint32_t prod_socket, uint16_t d, uint32_t size)
+{
+    DMA_DESCRIPTOR(d)->size = size & FX3_DSCR_SIZE_BUFFER_SIZE_MASK;
+    cache_clean_dcache_line(DMA_DESCRIPTOR(d));
+    reg_write(prod_socket + FX3_EVENT, d);
+}
+
 void dma_start_producer(uint32_t socket, uint16_t d)
 {
     dma_socket_start(socket, d,

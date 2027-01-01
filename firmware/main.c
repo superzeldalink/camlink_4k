@@ -15,6 +15,7 @@
 #include "i2c.h"
 #include "gpif.h"
 #include "uvc.h"
+#include "freezelog.h"
 #include "it6802.h"
 #include "spi_flash.h"
 #include "fpga_ctrl.h"
@@ -59,6 +60,11 @@ enum {
     VREQ_FPGA_BOOT     = 0x66, /* OUT: Load the FPGA from the flash bitstream (deferred, status via FLASH_STATUS). */
     VREQ_SDRAM_INIT    = 0x78, /* OUT: DRAM init + leveling + BIST check (deferred, a few seconds). */
     VREQ_SDRAM_STATUS  = 0x79, /* IN : DRAM init status (struct sdram_status).      */
+    VREQ_FREEZE_SAVE   = 0x7b, /* OUT: FREEZE_LOG builds: save the records, reboot to the bootloader. */
+    VREQ_GPIF_CLOCK    = 0x7c, /* OUT: GPIF clock divider x2, value = 0: auto, 8-16; index = P-port drive, 0: unchanged, 1-4. */
+    VREQ_AUDIO_FIX     = 0x7d, /* IN : Audio repair: packets, repaired samples, consumer full, bad sizes (4x32-bit). */
+    VREQ_AUDIO_FIX_MODE= 0x7e, /* OUT: value = 0: off (from the next audio start), 1: at fast bus clocks, 2: always. */
+    VREQ_C_SWAP        = 0x7a, /* OUT: Cb/Cr order, value = 0: auto, 1: natural, 2: swapped. */
 };
 
 #define EP0_BUF_SIZE 4096
@@ -70,6 +76,7 @@ volatile uint32_t main_loops;
 
 extern volatile uint32_t usb_isr_count;
 extern volatile uint32_t usb_link_stats[3];
+extern volatile uint32_t usb_rescue_stats[6];
 extern volatile uint32_t uvc_stats[4];
 static volatile int hdmi_init_request;
 static volatile int debug_stream_request; /* 0x100 | streams: start, 0x200: stop. */
@@ -283,7 +290,9 @@ static void vendor_request(const struct usb_setup *setup)
             d[2 + i] = usb_link_stats[i];
         for (int i = 0; i < 4; i++)
             d[5 + i] = uvc_stats[i];
-        usb_ep0_in(ep0_buf, setup->length < 36 ? setup->length : 36);
+        for (int i = 0; i < 6; i++) /* USB rescues and the state found at the last one. */
+            d[9 + i] = usb_rescue_stats[i];
+        usb_ep0_in(ep0_buf, setup->length < 60 ? setup->length : 60);
         return;
     }
     case VREQ_HANG:
@@ -293,6 +302,29 @@ static void vendor_request(const struct usb_setup *setup)
         for (;;);
     case VREQ_RANGE:
         uvc_set_range(setup->value & 3);
+        usb_ep0_ack();
+        return;
+#ifdef FREEZE_LOG
+    case VREQ_FREEZE_SAVE:
+        usb_ep0_ack();
+        flog_request();
+        return;
+#endif
+    case VREQ_AUDIO_FIX:
+        for (int i = 0; i < 4; i++)
+            ((uint32_t *)ep0_buf)[i] = gpif_audio_stats[i];
+        usb_ep0_in(ep0_buf, setup->length < 16 ? setup->length : 16);
+        return;
+    case VREQ_AUDIO_FIX_MODE:
+        gpif_audio_mode(setup->value > 2 ? 1 : setup->value);
+        usb_ep0_ack();
+        return;
+    case VREQ_GPIF_CLOCK:
+        uvc_set_clock(setup->value, setup->index);
+        usb_ep0_ack();
+        return;
+    case VREQ_C_SWAP:
+        uvc_set_c_swap(setup->value);
         usb_ep0_ack();
         return;
     case VREQ_CROP:
@@ -460,6 +492,11 @@ int main(void)
             boot_watchdog = 0;
         }
         fpga_watchdog_service();
+        gpif_audio_service();
+#ifdef FREEZE_LOG
+        if (flog_service())
+            reboot_request = 1;
+#endif
         uvc_service();
         it6802_service();
         if (flash_erase_request) {

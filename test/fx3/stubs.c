@@ -128,3 +128,6 @@ uint32_t fpga_hdmi_frame_period(void) { return stub_csr_read_value; }
 
 /* DRAM (frame buffer): OK unless a test changes it. */
 struct sdram_status sdram_status = {.state = SDRAM_STATE_OK};
+
+/* Bus clock. */
+void gpif_clock(int div_x2, int drive) { (void)div_x2; (void)drive; }

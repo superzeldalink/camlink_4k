@@ -16,6 +16,7 @@
 
 #include "fx3.h"
 #include "uvc.h"
+#include "freezelog.h"
 #include "gpif.h"
 #include "fpga_ctrl.h"
 #include "it6802.h"
@@ -34,11 +35,20 @@ static const struct uvc_frame m420_frames[UVC_M420_FRAME_COUNT] = {
     {1920, 1080, 60},
 };
 
+#ifdef UVC_FORMAT_NV12
+static const struct uvc_frame nv12_frames[UVC_NV12_FRAME_COUNT] = {
+    {3840, 2160,  30},
+    {1920, 1080, 120},
+    {2560, 1440,  60},
+    {1280,  720, 120},
+};
+#endif
+
 const struct uvc_format uvc_formats[UVC_FORMAT_COUNT] = {
     {yuy2_frames, UVC_YUY2_FRAME_COUNT, 16, 0, 0},
     {m420_frames, UVC_M420_FRAME_COUNT, 12, 1, 0},
 #ifdef UVC_FORMAT_NV12
-    {m420_frames, UVC_NV12_FRAME_COUNT, 12, 1, 1}, /* Same frames as M420. */
+    {nv12_frames, UVC_NV12_FRAME_COUNT, 12, 1, 1},
 #endif
 };
 
@@ -55,6 +65,7 @@ static volatile int stream_request;
 static int streaming;
 
 static volatile int      range_override; /* 0: auto (AVI), 1: limited, 2: full. */
+static volatile int      c_swap_override; /* 0: auto, 1: natural Cb/Cr order, 2: swapped. */
 static volatile int      crop_mode;     /* 0: downscale, 1: crop (inputs larger than the frame). */
 static volatile uint16_t crop_x, crop_y; /* Crop window position (pixels, lines). */
 static volatile int      settings_request; /* Settings changed: re-apply if a stream is active. */
@@ -83,10 +94,12 @@ static void uvc_probe_fixup(struct uvc_probe *p)
         p->bFrameIndex = 1;
     frame = uvc_frame(p);
 
-    /* Snap to a supported interval. */
+    /* Snap to a supported interval (30/60/120 fps, 120 above 80 fps, up to the frame maximum). */
     if (p->dwFrameInterval == 0 || p->dwFrameInterval >= UVC_INTERVAL(UVC_FPS_MIN) ||
         frame->fps_max < UVC_FPS_MAX)
         p->dwFrameInterval = UVC_INTERVAL(UVC_FPS_MIN);
+    else if (p->dwFrameInterval < UVC_INTERVAL(80) && frame->fps_max >= UVC_FPS_HIGH)
+        p->dwFrameInterval = UVC_INTERVAL(UVC_FPS_HIGH);
     else
         p->dwFrameInterval = UVC_INTERVAL(UVC_FPS_MAX);
 
@@ -273,6 +286,7 @@ int uvc_class_request(const struct usb_setup *setup, uint8_t *buf)
         if (selector == UVC_VS_COMMIT_CONTROL) {
             stream_request = STREAM_START;
             uvc_stats[0]++;
+            flog(FL_COMMIT, ctrl->bFrameIndex, ctrl->dwFrameInterval);
         }
         return 0;
     case UVC_GET_CUR:
@@ -303,6 +317,7 @@ int uvc_class_request(const struct usb_setup *setup, uint8_t *buf)
 
 void uvc_bus_reset(void)
 {
+    flog(FL_BUS_RESET, 0, 0);
     stream_request = STREAM_STOP;
     audio_alt      = 0;
     audio_request  = 1; /* Alt 0. */
@@ -315,6 +330,25 @@ void uvc_stream_halt(void)
 }
 
 /* Stream Control -------------------------------------------------------------------------------- */
+
+/* Cb/Cr order. YCbCr sources (IT6802 4:2:2 output): swapped red/blue seen from a MacBook at 1080p60
+ * (148.5MHz) and 1440p60 (241.5MHz), natural order at 1080p120 and 2160p30 (297MHz). Auto: swap at
+ * low pixel clocks. The exact limit between is a guess (uvc_set_c_swap overrides it). RGB sources: FPGA CSC, never swapped. */
+#define C_SWAP_MAX_PCLK_KHZ 270000
+
+static int video_c_swap(const struct it6802_status *hdmi)
+{
+    uint32_t period, pclk_khz;
+    if (c_swap_override)
+        return c_swap_override == 2;
+    if (hdmi->colorspace == 0)
+        return 0;
+    period = fpga_hdmi_frame_period(); /* 100MHz cycles. */
+    if (!period)
+        return 0;
+    pclk_khz = (uint32_t)((uint64_t)hdmi->htotal*hdmi->vtotal*100000/period);
+    return pclk_khz <= C_SWAP_MAX_PCLK_KHZ;
+}
 
 static void video_start(void)
 {
@@ -332,8 +366,7 @@ static void video_start(void)
         .height    = frame->height,
         .fps       = 10000000UL/commit.dwFrameInterval,
         .ddr       = 1, /* IT6802 always in 0.5x PCLK DDR output mode (see it6802.c). */
-        .c_swap    = 0, /* Natural Cb/Cr order for RGB (FPGA CSC) and YCbCr (CSC bypass) sources:
-                         * validated with a MacBook YCbCr 4:4:4 source (a swap exchanges red/blue). */
+        .c_swap    = signal && video_c_swap(hdmi),
         /* RGB sources: FPGA CSC. Range: AVI Q when explicit, else full (PC sources with a default
          * Q send full range, e.g. NVIDIA), unless overridden (uvc_set_range). */
         .rgb        = hdmi->colorspace == 0,
@@ -372,14 +405,44 @@ static void video_start(void)
     fpga_stream_start(&v);
 }
 
-/* Audio packets per GPIF thread switch: 4K video needs ~all the GPIF bandwidth (each thread switch
+/* Audio packets per GPIF thread switch: 4K30/1440p60/1080p120 video needs ~all the GPIF bandwidth (each thread switch
  * costs 2 x switch_guard idle cycles, see software/throughput_model.py): batch >= 4 (+3ms audio
  * latency). */
 static int streams_audio_batch(void)
 {
-    if (streaming && uvc_frame(&commit)->width >= 3840 && audio_batch < 4)
-        return 4;
+    if (streaming && audio_batch < 4) {
+        const struct uvc_frame *frame = uvc_frame(&commit);
+        uint32_t fps = 10000000UL/commit.dwFrameInterval;
+        if ((uint32_t)frame->width*frame->height*fps >= 200000000UL)
+            return 4;
+    }
     return audio_batch;
+}
+
+/* Bus clock: full speed only for the modes that need it (4K30/1080p120), 89.6MHz for 1440p60. At 100.8MHz the slowest
+ * line (DQ[29], right channel bit 13) lost rare audio bits on a unit: clicks, -0.25 of full scale. */
+static int clock_override, clock_drive;
+
+static void streams_clock(void)
+{
+    int div = GPIF_CLK_DIV_X2_SLOW;
+    if (streaming) {
+        const struct uvc_frame *frame = uvc_frame(&commit);
+        uint32_t fps = 10000000UL/commit.dwFrameInterval;
+        uint32_t rate = (uint32_t)frame->width*frame->height*fps;
+        if (rate >= 240000000UL)      /* 4K30, 1080p120. */
+            div = GPIF_CLK_DIV_X2;
+        else if (rate >= 200000000UL) /* 1440p60. */
+            div = GPIF_CLK_DIV_X2_MID;
+    }
+    gpif_clock(clock_override ? clock_override : div, clock_drive);
+}
+
+void uvc_set_clock(int div_x2, int drive)
+{
+    clock_override   = (div_x2 >= GPIF_CLK_DIV_X2 && div_x2 <= 16) ? div_x2 : 0;
+    clock_drive      = drive;
+    settings_request = 1;
 }
 
 /* Apply the stream states. GPIF not running (or no stream left): full (re)start, FPGA sources and
@@ -394,6 +457,7 @@ static void streams_apply(int video_changed, int audio_changed)
         fpga_audio_control(0, 0);
         fpga_stream_stop();
         fpga_gpif_control(0, 0, audio_batch);
+        streams_clock();
         gpif_stream_start(streaming, audio_on);
         fpga_gpif_control(streaming, audio_on, streams_audio_batch());
         if (streaming)
@@ -407,6 +471,7 @@ static void streams_apply(int video_changed, int audio_changed)
         fpga_stream_stop();
         fpga_gpif_control(0, audio_on, streams_audio_batch());
         delay_us(1000);
+        streams_clock();
         gpif_thread_restart(0, streaming);
         if (streaming) {
             fpga_gpif_control(1, audio_on, streams_audio_batch());
@@ -440,6 +505,12 @@ uint8_t uvc_audio_get_interface(void)
 void uvc_set_range(int range)
 {
     range_override   = range;
+    settings_request = 1;
+}
+
+void uvc_set_c_swap(int order)
+{
+    c_swap_override  = order > 2 ? 0 : order;
     settings_request = 1;
 }
 
@@ -506,8 +577,12 @@ void uvc_service(void)
      * stream is active. */
     if (request == STREAM_START || streaming != was_streaming || audio_on != was_audio_on ||
         (settings && (streaming || audio_on)))
-        streams_apply(request == STREAM_START || streaming != was_streaming || (settings && streaming),
-            audio != 0);
+    {
+        int video = request == STREAM_START || streaming != was_streaming || (settings && streaming);
+        flog(FL_APPLY, (video << 8) | (audio != 0), 0);
+        streams_apply(video, audio != 0);
+        flog(FL_APPLY, (video << 8) | (audio != 0), 1);
+    }
 }
 
 /* Init ------------------------------------------------------------------------------------------ */

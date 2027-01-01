@@ -342,7 +342,8 @@ def test_descriptors(fx3):
         (b"M420", [(3840, 2160, [30]), (1920, 1080, [60, 30])]),
     ]
     if "CSR_FRAMEBUFFER_BASE" in fx3.csr:
-        expected_formats += [(b"NV12", [(3840, 2160, [30]), (1920, 1080, [60, 30])])]
+        expected_formats += [(b"NV12", [(3840, 2160, [30]), (1920, 1080, [120, 60, 30]),
+            (2560, 1440, [60, 30]), (1280, 720, [120, 60, 30])])]
     for speed in (0, 1):
         p   = fx3.lib.usb_desc_get(2, 0, speed)
         n   = fx3.lib.usb_desc_length(p)

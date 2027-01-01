@@ -65,8 +65,9 @@ static const uint8_t bos[] = {
 #define VC_TOTAL      (13 + 18 + 12 + 26 + 9)
 #define FRAME_LEN     (26 + 4*UVC_FRAME_INTERVALS)
 #define FRAME30_LEN   (26 + 4)
+#define FRAME120_LEN  (26 + 4*3)
 #ifdef UVC_FORMAT_NV12
-#define NV12_LEN      (27 + FRAME30_LEN + FRAME_LEN + 6)
+#define NV12_LEN      (27 + FRAME30_LEN + 2*FRAME120_LEN + FRAME_LEN + 6)
 #define VS_HEADER_CTRLS , 0 /* bmaControls of format 3. */
 #else
 #define NV12_LEN      0
@@ -96,6 +97,13 @@ static const uint8_t bos[] = {
     W32(UVC_INTERVAL(UVC_FPS_MIN)), 1,                                                              \
     W32(UVC_INTERVAL(UVC_FPS_MIN))
 
+#define FRAME120_DESC(index, w, h, bpp)                                                             \
+    FRAME120_LEN, UVC_CS_INTERFACE, UVC_VS_FRAME_UNCOMPRESSED, index, 0x00,                         \
+    W16(w), W16(h),                                                                                 \
+    W32((w)*(h)*(bpp)*(uint32_t)UVC_FPS_MIN), W32((w)*(h)*(bpp)*(uint32_t)UVC_FPS_HIGH), W32((w)*(h)*(bpp)/8),          \
+    W32(UVC_INTERVAL(UVC_FPS_MIN)), 3,                                                              \
+    W32(UVC_INTERVAL(UVC_FPS_HIGH)), W32(UVC_INTERVAL(UVC_FPS_MAX)), W32(UVC_INTERVAL(UVC_FPS_MIN))
+
 /* Format 3 (FPGA DRAM frame buffer): Uncompressed NV12 (Y plane, then interleaved CbCr plane). */
 #ifdef UVC_FORMAT_NV12
 #define NV12_BODY                                                                                   \
@@ -103,7 +111,9 @@ static const uint8_t bos[] = {
     'N', 'V', '1', '2', 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71,     \
     12, 1, 0, 0, 0, 0,                                                                              \
     FRAME30_DESC(1, 3840, 2160, 12),                                                                \
-    FRAME_DESC(2, 1920, 1080, 12),                                                                  \
+    FRAME120_DESC(2, 1920, 1080, 12),                                                               \
+    FRAME_DESC(3, 2560, 1440, 12),                                                                  \
+    FRAME120_DESC(4, 1280, 720, 12),                                                                  \
     6, UVC_CS_INTERFACE, UVC_VS_COLORFORMAT, 1, 1, 1
 #else
 #define NV12_BODY

@@ -11,11 +11,13 @@
 
 #include "fx3.h"
 #include "uvc.h"
+#include "freezelog.h"
 
 #include <rdb/gctl.h>
 #include <rdb/uib.h>
 #include <rdb/uibin.h>
 #include <rdb/vic.h>
+#include <rdb/dma.h>
 
 static usb_setup_cb   usb_setup_callback;
 static enum usb_speed usb_speed = USB_HIGH_SPEED;
@@ -29,12 +31,38 @@ enum usb_speed usb_get_speed(void)
  * advancing, or in U1/U2/U3 (low power/suspended), or no VBUS. LTSSM encodings measured on
  * hardware: 0x08-0x0a polling, 0x10 U0, 0x13 U3 (autosuspend), 0x18-0x19 recovery. USB2 mode
  * (SS fallback): not monitored. */
+/* Setup check (idea: upstream PR #6): the USB interrupt clears the setup event within microseconds,
+ * so an event still raised at two polls in a row is not being handled. The link and the ITP counter
+ * stay alive then, while every control request times out on the host. The setup is then handled from
+ * here (usb_rescue); when that does not help either, the FPGA watchdog resets the FX3. */
+static int  usb_setup_pending(void);
+#ifndef FREEZE_LOG
+static void usb_rescue(void);
+#endif
+
 int usb_alive(void)
 {
     static uint32_t last_framecnt;
+    static int      last_pending;
     uint32_t ltssm, framecnt;
+    int pending;
 
-    if (!(reg_read(FX3_GCTL_IOPOWER) & FX3_GCTL_IOPOWER_VBUS) || usb_speed != USB_SUPER_SPEED)
+    if (!(reg_read(FX3_GCTL_IOPOWER) & FX3_GCTL_IOPOWER_VBUS))
+        return 1;
+    pending = usb_setup_pending();
+#ifdef FREEZE_LOG
+    /* Diagnostic build: recorded, not repaired. */
+    flog_pending(pending && last_pending);
+    last_pending = pending;
+    pending      = 0;
+#else
+    if (pending && last_pending) {
+        usb_rescue();
+        return 0;
+    }
+    last_pending = pending;
+#endif
+    if (usb_speed != USB_SUPER_SPEED)
         return 1;
     ltssm    = reg_read(FX3_LNK_LTSSM_STATE) & 0x3f;
     framecnt = reg_read(FX3_PROT_FRAMECNT);
@@ -304,6 +332,7 @@ static void usb_setup_dispatch(uint32_t dat0, uint32_t dat1)
         .length       = (dat1 >> 16) & 0xffff,
     };
     usb_ep0_wlength = setup.length;
+    flog_setup(setup.request_type, setup.request, setup.value, setup.index, setup.length);
     if (setup.request_type & USB_DIR_IN)
         reg_write(FX3_DEV_EPI_XFER_CNT, setup.length);
     else
@@ -316,6 +345,8 @@ static void usb_prot_isr(void)
     uint32_t req = reg_read(FX3_PROT_INTR) & reg_read(FX3_PROT_INTR_MASK);
     reg_write(FX3_PROT_INTR, req);
 
+    if (req & FX3_PROT_INTR_STATUS_STAGE)
+        flog_status();
     if (req & FX3_PROT_INTR_SUTOK_EV) {
         reg_write(FX3_PROT_EPO_CS1 + 0, FX3_PROT_EPO_CS1_VALID);
         reg_write(FX3_PROT_EPI_CS1 + 0, FX3_PROT_EPI_CS1_VALID);
@@ -337,6 +368,8 @@ static void usb_lnk_isr(void)
     uint32_t req = reg_read(FX3_LNK_INTR) & reg_read(FX3_LNK_INTR_MASK);
     reg_write(FX3_LNK_INTR, req);
 
+    if (req & (FX3_LNK_INTR_LTSSM_DISCONNECT | FX3_LNK_INTR_LTSSM_CONNECT | FX3_LNK_INTR_LTSSM_RESET))
+        flog(FL_LINK, 0, req);
     if (req & FX3_LNK_INTR_LTSSM_DISCONNECT) {
         uvc_bus_reset();
         usb_connect_high_speed();
@@ -380,6 +413,41 @@ static void __attribute__((isr("IRQ"))) usb_core_isr(void)
     reg_write(FX3_VIC_ADDRESS, 0);
 }
 
+/* Rescues, then the state found at the last one: VIC enable, UIB/PROT/DEV_CTRL masks, PROT events. */
+volatile uint32_t usb_rescue_stats[6];
+
+static int usb_setup_pending(void)
+{
+    return (reg_read(FX3_PROT_INTR) & FX3_PROT_INTR_SUTOK_EV) ||
+        (reg_read(FX3_DEV_CTRL_INTR) & FX3_DEV_CTRL_INTR_SUDAV);
+}
+
+#ifndef FREEZE_LOG
+/* From the main loop only: no USB interrupt handler is active, so ending the "in service" state of
+ * the VIC (it blocks further interrupts when left set) is safe. */
+static void usb_rescue(void)
+{
+    irq_disable();
+    if (usb_setup_pending()) {
+        usb_rescue_stats[0]++;
+        usb_rescue_stats[1] = reg_read(FX3_VIC_INT_ENABLE);
+        usb_rescue_stats[2] = reg_read(FX3_UIB_INTR_MASK);
+        usb_rescue_stats[3] = reg_read(FX3_PROT_INTR_MASK);
+        usb_rescue_stats[4] = reg_read(FX3_DEV_CTRL_INTR_MASK);
+        usb_rescue_stats[5] = reg_read(FX3_PROT_INTR);
+        reg_set(FX3_UIB_INTR_MASK, FX3_UIB_INTR_MASK_PROT_INT | FX3_UIB_INTR_MASK_LNK_INT |
+            FX3_UIB_INTR_MASK_DEV_CTL_INT);
+        reg_set(FX3_PROT_INTR_MASK,     FX3_PROT_INTR_MASK_SUTOK_EN);
+        reg_set(FX3_DEV_CTRL_INTR_MASK, FX3_DEV_CTRL_INTR_MASK_SUDAV);
+        usb_prot_isr();
+        usb_dev_ctl_isr();
+        reg_write(FX3_VIC_ADDRESS, 0);
+        reg_write(FX3_VIC_INT_ENABLE, 1UL << IRQ_USB_CORE);
+    }
+    irq_enable();
+}
+#endif
+
 static void __attribute__((isr("IRQ"))) usb_gctl_core_isr(void)
 {
     uint32_t req = reg_read(FX3_GCTL_WAKEUP_EVENT) & reg_read(FX3_GCTL_WAKEUP_EN);
@@ -398,6 +466,7 @@ static void __attribute__((isr("IRQ"))) usb_gctl_power_isr(void)
 
 void usb_ep0_stall(void)
 {
+    flog_stall();
     if (usb_speed == USB_SUPER_SPEED) {
         reg_set(FX3_PROT_EPI_CS1 + 0, FX3_PROT_EPI_CS1_STALL);
         reg_set(FX3_PROT_EPO_CS1 + 0, FX3_PROT_EPO_CS1_STALL);
@@ -432,13 +501,17 @@ int usb_ep0_in(const volatile void *buffer, uint16_t length)
     if (length > usb_ep0_wlength)
         length = usb_ep0_wlength;
     usb_ep0_ack();
-    return dma_transfer_read(DMA_UIB_SCK(0), buffer, length);
+    int ret = dma_transfer_read(DMA_UIB_SCK(0), buffer, length);
+    flog_ep0_done(0, ret);
+    return ret;
 }
 
 int usb_ep0_out(volatile void *buffer, uint16_t length)
 {
     usb_ep0_ack();
-    return dma_transfer_write(DMA_UIBIN_SCK(0), buffer, length);
+    int ret = dma_transfer_write(DMA_UIBIN_SCK(0), buffer, length);
+    flog_ep0_done(1, ret);
+    return ret;
 }
 
 /* Endpoints ------------------------------------------------------------------------------------- */
@@ -474,6 +547,8 @@ void usb_enable_in_ep(uint8_t ep, enum usb_ep_type type, uint16_t pktsize, uint8
 void usb_reset_in_ep(uint8_t ep)
 {
     /* Endpoint halt cleared: reset the USB3 sequence number / USB2 data toggle, flush. */
+    flog(FL_RESET_EP, ep, 0);
+    usb_pause_in_ep(ep, 1);
     if (usb_speed == USB_SUPER_SPEED) {
         reg_clear(FX3_PROT_EPI_CS1 + (ep << 2), FX3_PROT_EPI_CS1_STALL);
         reg_set(FX3_PROT_EPI_CS1 + (ep << 2), FX3_PROT_EPI_CS1_EP_RESET);
@@ -493,14 +568,38 @@ void usb_reset_in_ep(uint8_t ep)
         while (timeout-- && !(reg_read(FX3_DEV_TOGGLE) & FX3_DEV_TOGGLE_TOGGLE_VALID))
             delay_us(1);
     }
-    usb_flush_in_ep(ep);
+    /* DMA still feeding the endpoint (USB interrupt, the stream stop is pending): it stays paused,
+     * the main loop aborts the DMA, flushes and resumes it (gpif_thread_dma). */
+    if (!(reg_read(DMA_UIB_SCK(ep) + FX3_SCK_STATUS) & FX3_SCK_STATUS_ENABLED)) {
+        usb_flush_in_ep(ep);
+        usb_pause_in_ep(ep, 0);
+    }
+    flog(FL_RESET_EP, ep, 1);
+}
+
+void usb_pause_in_ep(uint8_t ep, int pause)
+{
+    uint32_t irq = irq_save(); /* Main loop and USB interrupt. */
+    if (pause) {
+        reg_set(FX3_PROT_EPI_CS1 + (ep << 2), FX3_PROT_EPI_CS1_NRDY);
+        reg_set(FX3_DEV_EPI_CS   + (ep << 2), FX3_DEV_EPI_CS_NAK);
+    } else {
+        reg_clear(FX3_PROT_EPI_CS1 + (ep << 2), FX3_PROT_EPI_CS1_NRDY);
+        reg_clear(FX3_DEV_EPI_CS   + (ep << 2), FX3_DEV_EPI_CS_NAK);
+    }
+    irq_restore(irq);
+    flog(FL_PAUSE, ep, pause);
+    if (pause)
+        delay_us(200); /* A full burst (16 x 1KB) takes ~40us in SuperSpeed. */
 }
 
 void usb_flush_in_ep(uint8_t ep)
 {
+    flog(FL_FLUSH, ep, reg_read(FX3_EEPM_ENDPOINT + (ep << 2)));
     reg_set(FX3_EEPM_ENDPOINT + (ep << 2), FX3_EEPM_ENDPOINT_SOCKET_FLUSH);
     delay_us(5);
     reg_clear(FX3_EEPM_ENDPOINT + (ep << 2), FX3_EEPM_ENDPOINT_SOCKET_FLUSH);
+    flog(FL_FLUSHED, ep, reg_read(FX3_EEPM_ENDPOINT + (ep << 2)));
 }
 
 /* Init ------------------------------------------------------------------------------------------ */

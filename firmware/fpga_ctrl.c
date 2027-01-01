@@ -7,6 +7,8 @@
  * FPGA control through the FPGA I2C bridge (I2C slave 0x10, 32-bit big-endian address/data).
  */
 
+#include "freezelog.h"
+#include "it6802.h"
 #include "fx3.h"
 #include "i2c.h"
 #include "fpga_ctrl.h"
@@ -167,11 +169,15 @@ void fpga_watchdog_service(void)
 {
     static uint32_t calls;
     static uint8_t  dead;
-    if (heartbeat_on && (++calls & 0xffff) == 0) { /* ~25 toggles/s. */
+    /* Main loop: ~285k iterations/s (upstream PR #6), so ~35 checks/s. */
+    if (heartbeat_on && (++calls & 0x1fff) == 0) {
         /* USB dead for ~3s (e.g. host gave up on the device): heartbeat stopped, the FPGA resets
          * the FX3 (the main loop can be alive with a dead USB). */
+#ifdef FREEZE_LOG
+        flog_tick(it6802_get_status()->present, it6802_get_status()->sys_status & 1); /* Bit 0: 5V. */
+#endif
         dead = usb_alive() ? 0 : (dead < 255 ? dead + 1 : dead);
-        if (dead > 75)
+        if (dead > 100)
             return;
         heartbeat_level ^= 1;
         gpio_set(HEARTBEAT_GPIO, heartbeat_level);

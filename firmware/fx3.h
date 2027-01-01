@@ -189,6 +189,11 @@ int  dma_transfer_read(uint32_t socket, const volatile void *buffer, uint16_t le
 int  dma_transfer_write(uint32_t socket, volatile void *buffer, uint16_t length);
 void dma_fill_through(uint16_t d, uint32_t prod_socket, uint32_t cons_socket,
     volatile void *buffer, uint16_t size, uint16_t wrchain, uint16_t rdchain);
+void dma_fill_to_cpu(uint16_t d, uint32_t prod_socket, volatile void *buffer, uint16_t size, uint16_t next);
+void dma_fill_from_cpu(uint16_t d, uint32_t cons_socket, volatile void *buffer, uint16_t size, uint16_t next);
+uint32_t dma_descriptor_size(uint16_t d);
+void dma_commit(uint32_t cons_socket, uint16_t d, uint32_t size);
+void dma_release(uint32_t prod_socket, uint16_t d, uint32_t size);
 void dma_start_producer(uint32_t socket, uint16_t d);
 void dma_start_consumer(uint32_t socket, uint16_t d);
 
@@ -259,6 +264,8 @@ int  usb_ep0_in(const volatile void *buffer, uint16_t length);
 int  usb_ep0_out(volatile void *buffer, uint16_t length);
 void usb_enable_in_ep(uint8_t ep, enum usb_ep_type type, uint16_t pktsize, uint8_t burst);
 void usb_flush_in_ep(uint8_t ep);
+/* IN endpoint paused (NRDY/NAK to the host): pause = 1 returns once the packets being sent are out. */
+void usb_pause_in_ep(uint8_t ep, int pause);
 void usb_reset_in_ep(uint8_t ep);
 enum usb_speed usb_get_speed(void);
 int  usb_alive(void); /* Link/host alive (see usb.c). */

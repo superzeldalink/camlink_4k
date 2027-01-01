@@ -76,6 +76,7 @@
 #define UVC_FRAME_INTERVALS 2
 #define UVC_FPS_MAX         60
 #define UVC_FPS_MIN         30
+#define UVC_FPS_HIGH        120 /* NV12 1920x1080 and 1280x720 only. */
 #define UVC_INTERVAL(fps)   (10000000UL/(fps))
 
 /* Formats: 1 = YUY2 (1920x1080, 1280x720, 640x480 at 30/60), 2 = M420 (YUV 4:2:0, 2 lines of Y
@@ -84,7 +85,7 @@
 #define UVC_FORMAT_M420      2
 #ifdef CSR_FRAMEBUFFER_BASE
 /* 3 = NV12 (Y plane then CbCr plane) through the FPGA DRAM frame buffer: 3840x2160 at 30,
- * 1920x1080 at 30/60. */
+ * 1920x1080 and 1280x720 at 30/60/120, 2560x1440 at 30/60. */
 #define UVC_FORMAT_NV12      3
 #define UVC_FORMAT_COUNT     3
 #else
@@ -92,7 +93,7 @@
 #endif
 #define UVC_YUY2_FRAME_COUNT 3
 #define UVC_M420_FRAME_COUNT 2
-#define UVC_NV12_FRAME_COUNT 2
+#define UVC_NV12_FRAME_COUNT 4
 
 struct uvc_frame {
     uint16_t width;
@@ -147,6 +148,9 @@ void uvc_audio_set_interface(uint8_t alt);
 uint8_t uvc_audio_get_interface(void);
 /* Scaling of inputs larger than the frame: 2x downscale (default) or crop window at (x, y). */
 void uvc_set_crop(int enable, uint16_t x, uint16_t y);
+/* Cb/Cr order of the HDMI input: 0 = auto, 1 = natural, 2 = swapped. */
+void uvc_set_c_swap(int order);
+void uvc_set_clock(int div_x2, int drive); /* 0: auto, 8-16; drive 0: unchanged, 1-4. */
 /* RGB input range: 0 = auto (AVI InfoFrame, full when default), 1 = limited, 2 = full. */
 void uvc_set_range(int range);
 /* Audio source: 0 = HDMI (I2S), 1 = test counter. */

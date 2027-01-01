@@ -28,9 +28,12 @@
  */
 
 #include "fx3.h"
+#include "audio_fix.h"
 #include "gpif.h"
+#include "freezelog.h"
 #include "usb_desc.h"
 
+#include <rdb/vic.h>
 #include <rdb/gctl.h>
 #include <rdb/gpif.h>
 #include <rdb/pib.h>
@@ -130,6 +133,8 @@ static void gpif_write_transition(uint8_t state, const uint32_t *left, const uin
 
 /* PIB Clock ------------------------------------------------------------------------------------- */
 
+static uint8_t pib_div_x2 = GPIF_CLK_DIV_X2;
+
 static void pib_start(uint16_t clk_div_x2)
 {
     reg_write(FX3_GCTL_PIB_CORE_CLK,
@@ -164,21 +169,119 @@ static void pib_stop(void)
 
 static uint8_t  dma_buf[GPIF_DMA_BUF_COUNT][GPIF_DMA_BUF_SIZE] __attribute__((aligned(32)));
 static uint16_t dma_desc[GPIF_DMA_BUF_COUNT];
-static uint8_t  audio_buf[GPIF_AUDIO_BUF_COUNT][GPIF_AUDIO_BUF_SIZE] __attribute__((aligned(32)));
-static uint16_t audio_desc[GPIF_AUDIO_BUF_COUNT];
+static uint8_t  audio_buf[GPIF_AUDIO_FIX_COUNT][GPIF_AUDIO_BUF_SIZE] __attribute__((aligned(32)));
+static uint16_t audio_desc[GPIF_AUDIO_FIX_COUNT];
 
 static void dma_setup_ring(uint16_t *desc, uint8_t *buf, int count, uint32_t size,
-    uint32_t producer, uint32_t consumer)
+    uint32_t producer, uint32_t consumer, uint16_t *cdesc)
 {
-    if (!desc[0])
-        for (int i = 0; i < count; i++)
-            desc[i] = dma_alloc_descriptor();
+    /* cdesc: NULL: automatic channel. Else the consumer's own descriptors, the CPU forwards the buffers. */
     for (int i = 0; i < count; i++) {
-        uint16_t next = desc[(i + 1) % count];
-        dma_fill_through(desc[i], producer, consumer, buf + i*size, size, next, next);
+        if (!desc[i])
+            desc[i] = dma_alloc_descriptor();
+        if (cdesc && !cdesc[i])
+            cdesc[i] = dma_alloc_descriptor();
     }
-    dma_start_consumer(consumer, desc[0]);
+    for (int i = 0; i < count; i++) {
+        int n = (i + 1) % count;
+        if (cdesc) {
+            dma_fill_to_cpu(desc[i], producer, buf + i*size, size, desc[n]);
+            dma_fill_from_cpu(cdesc[i], consumer, buf + i*size, size, cdesc[n]);
+        } else {
+            dma_fill_through(desc[i], producer, consumer, buf + i*size, size, desc[n], desc[n]);
+        }
+    }
+    dma_start_consumer(consumer, cdesc ? cdesc[0] : desc[0]);
     dma_start_producer(producer, desc[0]);
+}
+
+/* Audio Repair ---------------------------------------------------------------------------------- */
+
+#define AUDIO_CONSUMER DMA_UIB_SCK(USB_DESC_EP_AUDIO)
+
+volatile uint32_t gpif_audio_stats[4];
+static volatile int audio_mode = 1; /* On by default, see gpif_audio_mode. */
+static volatile int audio_manual;   /* The running audio ring is forwarded by the CPU. */
+static uint16_t     audio_cdesc[GPIF_AUDIO_FIX_COUNT]; /* USB side's descriptors. */
+static uint32_t     audio_sent;     /* Buffers handed to the USB side... */
+static uint32_t     audio_freed;    /* ...and given back to the FPGA side, since the start. */
+static int32_t      audio_hist[2];
+
+void gpif_audio_mode(int mode)
+{
+    audio_mode = mode;
+}
+
+/* Gives the buffers the USB side has sent back to the FPGA side, then repairs and hands over the filled ones,
+ * both in order. Called from the producer's interrupt and from the main loop (no interrupt needed to make
+ * progress). */
+void gpif_audio_service(void)
+{
+    uint32_t irq = irq_save();
+    while (audio_manual && audio_freed != audio_sent) {
+        int i = audio_freed % GPIF_AUDIO_FIX_COUNT;
+        if (dma_descriptor_size(audio_cdesc[i]) & FX3_DSCR_SIZE_BUFFER_OCCUPIED)
+            break;
+        dma_release(DMA_PIB_SCK(1), audio_desc[i], GPIF_AUDIO_BUF_SIZE);
+        audio_freed++;
+    }
+    for (int k = 0; audio_manual && k < GPIF_AUDIO_FIX_COUNT; k++) {
+        int i = audio_sent % GPIF_AUDIO_FIX_COUNT;
+        volatile uint32_t *w = (volatile uint32_t *)audio_buf[i];
+        uint32_t size, bytes;
+        if (audio_sent - audio_freed >= GPIF_AUDIO_FIX_COUNT) {
+            gpif_audio_stats[2]++; /* All with the USB side. */
+            break;
+        }
+        size = dma_descriptor_size(audio_desc[i]);
+        if (!(size & FX3_DSCR_SIZE_BUFFER_OCCUPIED))
+            break;
+        bytes = size >> FX3_DSCR_SIZE_BYTE_COUNT_SHIFT;
+        if (bytes > GPIF_AUDIO_BUF_SIZE || (bytes & 3)) {
+            gpif_audio_stats[3]++; /* Forwarded as is. */
+        } else {
+            cache_invalidate_dcache_range(w, GPIF_AUDIO_BUF_SIZE);
+            gpif_audio_stats[1] += audio_fix(w, bytes/4, audio_hist,
+                audio_mode == 2 || pib_div_x2 < GPIF_CLK_DIV_X2_SLOW);
+            cache_clean_dcache_range(w, GPIF_AUDIO_BUF_SIZE);
+        }
+        dma_commit(AUDIO_CONSUMER, audio_cdesc[i], size);
+        gpif_audio_stats[0]++;
+        audio_sent++;
+    }
+    irq_restore(irq);
+}
+
+#if defined(__arm__)
+static void __attribute__((isr("IRQ"))) gpif_dma_isr(void)
+{
+    reg_write(DMA_PIB_SCK(1) + FX3_SCK_INTR, FX3_SCK_INTR_PRODUCE_EVENT);
+    gpif_audio_service();
+    reg_write(FX3_VIC_ADDRESS, 0);
+}
+#endif
+
+static void audio_repair_stop(void)
+{
+    uint32_t irq = irq_save();
+    audio_manual = 0;
+    reg_write(DMA_PIB_SCK(1) + FX3_SCK_INTR_MASK, 0);
+    reg_write(FX3_VIC_INT_CLEAR, 1UL << IRQ_GPIF_DMA);
+    irq_restore(irq);
+}
+
+static void audio_repair_start(void)
+{
+    uint32_t irq = irq_save();
+    audio_sent    = audio_freed = 0;
+    audio_hist[0] = audio_hist[1] = 0;
+    audio_manual  = 1;
+    reg_write(DMA_PIB_SCK(1) + FX3_SCK_INTR_MASK, FX3_SCK_INTR_MASK_PRODUCE_EVENT);
+#if defined(__arm__)
+    reg_write(FX3_VIC_VEC_ADDRESS + (IRQ_GPIF_DMA << 2), (uint32_t)gpif_dma_isr);
+    reg_write(FX3_VIC_INT_ENABLE, 1UL << IRQ_GPIF_DMA);
+#endif
+    irq_restore(irq);
 }
 
 /* Stream ---------------------------------------------------------------------------------------- */
@@ -190,21 +293,63 @@ static int gpif_threads; /* Bit 0: video (thread 0) DMA active, bit 1: audio (th
 static void gpif_thread_dma(int thread, int enable)
 {
     uint8_t ep = thread ? USB_DESC_EP_AUDIO : USB_DESC_EP_STREAM;
+    flog(FL_THREAD, (thread << 8) | enable, 0);
     if (gpif_threads & (1 << thread)) {
+        /* Bulk video: endpoint paused first. Its data cut in the middle of a packet is an egress
+         * buffer underrun, which blocks all the IN endpoints, EP0 included (freeze records: EPM_URUN
+         * on EP1). Same order as the Cypress UVC examples: NAK, wait, DMA reset, flush, NAK off. */
+        if (!thread)
+            usb_pause_in_ep(ep, 1);
+        else
+            audio_repair_stop();
         dma_abort_socket(DMA_PIB_SCK(thread));
         dma_abort_socket(DMA_UIB_SCK(ep));
+        flog(FL_ABORTED, thread, reg_read(DMA_UIB_SCK(ep) + FX3_SCK_STATUS));
         usb_flush_in_ep(ep);
         gpif_threads &= ~(1 << thread);
     }
+    if (!thread)
+        usb_pause_in_ep(ep, 0); /* Also paused by usb_reset_in_ep. */
     if (!enable)
         return;
-    if (thread)
-        dma_setup_ring(audio_desc, &audio_buf[0][0], GPIF_AUDIO_BUF_COUNT, GPIF_AUDIO_BUF_SIZE,
-            DMA_PIB_SCK(1), DMA_UIB_SCK(USB_DESC_EP_AUDIO));
-    else
+    if (thread) {
+        int manual = audio_mode != 0;
+        dma_setup_ring(audio_desc, &audio_buf[0][0],
+            manual ? GPIF_AUDIO_FIX_COUNT : GPIF_AUDIO_BUF_COUNT, GPIF_AUDIO_BUF_SIZE,
+            DMA_PIB_SCK(1), DMA_UIB_SCK(USB_DESC_EP_AUDIO), manual ? audio_cdesc : 0);
+        if (manual)
+            audio_repair_start();
+    } else {
         dma_setup_ring(dma_desc, &dma_buf[0][0], GPIF_DMA_BUF_COUNT, GPIF_DMA_BUF_SIZE,
-            DMA_PIB_SCK(0), DMA_UIB_SCK(USB_DESC_EP_STREAM));
+            DMA_PIB_SCK(0), DMA_UIB_SCK(USB_DESC_EP_STREAM), 0);
+    }
     gpif_threads |= 1 << thread;
+    flog(FL_THREAD, (thread << 8) | enable, 1);
+}
+
+/* The FPGA side of the bus runs on the same clock: stopped for a few us, both sides freeze and resume
+ * together, whatever the other thread (audio) does. No PIB register access while it is stopped. */
+void gpif_clock(int div_x2, int drive)
+{
+    if (drive >= 1 && drive <= 4)
+        reg_write(FX3_GCTL_DS, (reg_read(FX3_GCTL_DS) & ~FX3_GCTL_DS_PDS_MASK) |
+            ((uint32_t)(drive - 1) << FX3_GCTL_DS_PDS_SHIFT));
+    if (div_x2 < GPIF_CLK_DIV_X2 || div_x2 > 16 || div_x2 == pib_div_x2)
+        return;
+    pib_div_x2 = div_x2;
+    if (gpif_running) {
+        uint32_t irq = irq_save();
+        uint32_t clk = reg_read(FX3_GCTL_PIB_CORE_CLK) & ~FX3_GCTL_PIB_CORE_CLK_CLK_EN;
+        reg_write(FX3_GCTL_PIB_CORE_CLK, clk);
+        delay_us(2);
+        clk &= ~(FX3_GCTL_PIB_CORE_CLK_DIV_MASK | FX3_GCTL_PIB_CORE_CLK_HALFDIV);
+        clk |= ((uint32_t)((div_x2 >> 1) - 1) << FX3_GCTL_PIB_CORE_CLK_DIV_SHIFT) |
+            ((div_x2 & 1) ? FX3_GCTL_PIB_CORE_CLK_HALFDIV : 0);
+        reg_write(FX3_GCTL_PIB_CORE_CLK, clk);
+        reg_write(FX3_GCTL_PIB_CORE_CLK, clk | FX3_GCTL_PIB_CORE_CLK_CLK_EN);
+        delay_us(2);
+        irq_restore(irq);
+    }
 }
 
 int gpif_stream_running(void)
@@ -226,6 +371,7 @@ void gpif_stream_stop(void)
     /* Pause/disable the GPIF, abort sockets, flush the endpoints. */
     if (!gpif_running)
         return;
+    flog(FL_GPIF, 0, 0);
     reg_set(FX3_GPIF_WAVEFORM_CTRL_STAT, FX3_GPIF_WAVEFORM_CTRL_STAT_PAUSE);
     delay_us(10);
     reg_write(FX3_GPIF_WAVEFORM_CTRL_STAT, 0);
@@ -241,13 +387,14 @@ void gpif_stream_start(int video, int audio)
     gpif_stream_stop();
     if (!video && !audio)
         return;
+    flog(FL_GPIF, (video << 8) | audio, 1);
 
     /* Give the GPIF pins back to the GPIF (remove simple GPIO overrides on GPIO0-49, except the
      * GPIO45 watchdog heartbeat, not a GPIF pin). */
     reg_write(FX3_GCTL_GPIO_SIMPLE + 0, 0);
     reg_clear(FX3_GCTL_GPIO_SIMPLE + 4, 0x3ffffUL & ~(1UL << (45 - 32)));
 
-    pib_start(GPIF_CLK_DIV_X2);
+    pib_start(pib_div_x2);
 
     /* Waveform: invalidate all, then program transitions. */
     reg_write(FX3_GPIF_CONFIG, 0x220);
