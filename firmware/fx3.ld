@@ -47,5 +47,5 @@ SECTIONS
     }
 
     _end = .;
-    ASSERT(_end <= 0x40080000, "Image does not fit in the 512KB SRAM.")
+    ASSERT(_end <= 0x40070000, "Image does not fit below the records kept across resets (bootguard.h, freezelog.c).")
 }

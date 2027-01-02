@@ -20,6 +20,21 @@ done
 python3 ../tests/switch_src.py "$PWD" | python3 ../tests/ring_src.py "$PWD" > "$T/switch_src.inc.h"
 clang -std=gnu11 -w -g -O1 -fsanitize=address,undefined -DGPIF_DMA_BUF_SIZE=32768 -I"$T" -I. ../tests/test_audio_ring.c -lm -o "$T/ar" && { echo "audio repair:"; "$T/ar"; } || { echo "FAILED audio repair"; bad=1; }
 cc_ -DFREEZE_LOG -I. ../tests/test_freezelog.c -o "$T/f" && "$T/f" "$T/fz.bin" || { echo "FAILED freeze records"; bad=1; }
+cc_ -I. ../tests/test_rate.c -o "$T/rate" && { echo "frame rate changes:"; "$T/rate"; } || { echo "FAILED frame rate changes"; bad=1; }
+cc_ -I. ../tests/test_onestart.c -o "$T/one" && { echo "one-start build:"; "$T/one"; } || { echo "FAILED one-start build"; bad=1; }
+cc_ -I. ../tests/test_bootguard.c -o "$T/bg" && { echo "boot guard:"; "$T/bg"; } || { echo "FAILED boot guard"; bad=1; }
+for w in original fixed; do
+  mkdir "$T/bt_$w"; if [ $w = original ]; then git show $BASE:firmware/fx3.c; else cat fx3.c; fi | sed -n -e '/^#define WATCHDOG_CS(/p' -e '/^static .*watchdog_write(/,/^\/\* Caches/p' | sed '$d' > "$T/bt_$w/boottimer.inc"
+  v=int; [ $w = original ] && v=void; sed "s/^int  boot_watchdog_start/$v boot_watchdog_start/" fx3.h > "$T/bt_$w/fx3.h"
+  cc_ -I"$T/bt_$w" -I. ../tests/test_boottimer.c -o "$T/bt_$w/t" || { echo "FAILED to build timer $w"; bad=1; continue; }
+  echo "$w timer:"; "$T/bt_$w/t"; r=$?; [ $w = original ] && [ $r = 0 ] && { echo "UNEXPECTED PASS"; bad=1; }; [ $w = fixed ] && [ $r != 0 ] && { echo "FAILED"; bad=1; }
+done
+# Order in main(): trace, timer, flash pins, guard, then everything that can hang.
+python3 - <<'PY2' || { echo "FAILED start order"; bad=1; }
+s=open('main.c').read(); s=s[s.index('int main(void)'):]
+o=[s.index(x) for x in ('boot_trace_init();','boot_watchdog_start(10*32768);','spi_flash_init();','boot_guard_start();','boot_watchdog_start(boot_ticks);','i2c_init(','fpga_boot_from_flash();','usb_init(','usb_connect();','for (;;)','boot_guard_service(')]
+assert o==sorted(o); print('start order OK')
+PY2
 python3 - "$T" <<'PY' || bad=1
 import sys; sys.path.insert(0,'../software')
 import usb_desc_check as u, edid

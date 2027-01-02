@@ -16,6 +16,9 @@
 #include "gpif.h"
 #include "uvc.h"
 #include "freezelog.h"
+#include "bootguard.h"
+
+#include <rdb/gctl.h>
 #include "it6802.h"
 #include "spi_flash.h"
 #include "fpga_ctrl.h"
@@ -64,6 +67,7 @@ enum {
     VREQ_GPIF_CLOCK    = 0x7c, /* OUT: GPIF clock divider x2, value = 0: auto, 8-16; index = P-port drive, 0: unchanged, 1-4. */
     VREQ_AUDIO_FIX     = 0x7d, /* IN : Audio repair: packets, repaired samples, consumer full, bad sizes (4x32-bit). */
     VREQ_AUDIO_FIX_MODE= 0x7e, /* OUT: value = 0: off (from the next audio start), 1: at fast bus clocks, 2: always. */
+    VREQ_BOOT_STATUS   = 0x7f, /* IN : Boot guard state (struct boot_trace).        */
     VREQ_C_SWAP        = 0x7a, /* OUT: Cb/Cr order, value = 0: auto, 1: natural, 2: swapped. */
 };
 
@@ -100,7 +104,7 @@ static uint32_t fpga_boot_from_flash(void)
 
     spi_flash_read(FLASH_BITSTREAM_HDR, (uint8_t *)hdr, sizeof(hdr));
     size = hdr[0];
-    if (hdr[1] != ~size || hdr[2] != FLASH_BITSTREAM_MAGIC || size == 0 || size > 0x2f0000)
+    if (hdr[1] != ~size || hdr[2] != FLASH_BITSTREAM_MAGIC || size == 0 || size > BOOT_GUARD_LOG - FLASH_BITSTREAM)
         return 0;
     fpga_config_start();
     for (uint32_t off = 0; off < size; off += sizeof(flash_buf)) {
@@ -310,6 +314,10 @@ static void vendor_request(const struct usb_setup *setup)
         flog_request();
         return;
 #endif
+    case VREQ_BOOT_STATUS:
+        memcpy(ep0_buf, &boot_trace, sizeof(boot_trace));
+        usb_ep0_in(ep0_buf, setup->length < sizeof(boot_trace) ? setup->length : sizeof(boot_trace));
+        return;
     case VREQ_AUDIO_FIX:
         for (int i = 0; i < 4; i++)
             ((uint32_t *)ep0_buf)[i] = gpif_audio_stats[i];
@@ -458,15 +466,26 @@ static void setup_request(const struct usb_setup *setup, enum usb_speed speed)
 
 int main(void)
 {
+    uint32_t boot_ticks;
+
     cache_enable();
     irq_init();
-    /* Boot watchdog: back to the USB bootloader if not configured by the host within 10s. */
+    boot_trace_init();
+    boot_trace.timer[0] = reg_read(FX3_GCTL_WATCHDOG_CS);
+    boot_trace.timer[1] = reg_read(FX3_GCTL_WATCHDOG_TIMER0);
+    /* Boot watchdog: reset if not configured by the host in time, back to the USB bootloader when the
+     * flash has no boot image. Started from the flash: see bootguard.h. */
     boot_watchdog_start(10*32768);
+    boot_trace_step(BOOT_TIMER);
     gctl_init_clock();
     gctl_init_iomatrix(IOMATRIX_GPIF32BIT_UART_I2S);
     gpio_init_clock();
     fpga_init();
     spi_flash_init();
+    boot_trace_step(BOOT_CLOCKS);
+    boot_ticks = boot_guard_start();
+    boot_watchdog_start(boot_ticks);
+    boot_trace_step(BOOT_GUARD);
     fpga_watchdog_init();
     i2c_init(400000);
     /* Standalone boot: CamLink 4K bitstream from flash (if present), then HDMI receiver init
@@ -478,11 +497,16 @@ int main(void)
         hdmi_init_request  = 1;
         sdram_init_request = 1; /* DRAM builds (frame buffer), no-op otherwise. */
     }
+    boot_trace_step(BOOT_FPGA);
     irq_enable();
 
     uvc_init();
     usb_init(setup_request);
+    boot_trace_step(BOOT_USB);
     usb_connect();
+    if (!boot_trace.timer[5] && !configuration)
+        boot_watchdog_start(boot_ticks);
+    boot_trace_step(BOOT_LOOP);
 
     for (;;) {
         static int boot_watchdog = 1;
@@ -491,6 +515,7 @@ int main(void)
             boot_watchdog_stop();
             boot_watchdog = 0;
         }
+        boot_guard_service(configuration, usb_host_seen, fpga_watchdog_usb_ok(), main_loops);
         fpga_watchdog_service();
         gpif_audio_service();
 #ifdef FREEZE_LOG
@@ -522,6 +547,7 @@ int main(void)
         if (flash_recover_request) {
             /* Invalidate the FX3 image: the boot ROM falls back to USB boot. */
             fpga_watchdog_config(0);
+            boot_image_remove();
             spi_flash_erase_block(FLASH_FX3_IMAGE);
             delay_us(10000);
             gctl_hard_reset();

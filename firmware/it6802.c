@@ -254,18 +254,25 @@ static void it6802_update_audio(void)
 }
 
 /* Input change tracking: a change of (stable, size, color space) settled for 4 polls (~200ms)
- * increments the generation (active streams are then re-evaluated). */
+ * increments the generation (active streams are then re-evaluated). Also the frame rate, in steps of
+ * 10 fps: 1080p60 and 1080p120 have the same size. A failed rate measurement changes nothing. */
 static void it6802_track_changes(void)
 {
-    static uint32_t last_signature;
+    static uint32_t last_signature, last_rate, rate;
     static uint8_t  settle;
+    uint32_t period = status.stable ? fpga_hdmi_frame_period() : 0; /* 100MHz cycles. */
     uint32_t signature = ((uint32_t)status.stable << 31) | ((uint32_t)status.colorspace << 28) |
         ((uint32_t)(status.hactive & 0x3fff) << 14) | (status.vactive & 0x3fff);
 
     if (!status.stable)
         signature = 0;
-    if (signature != last_signature) {
+    if (!status.stable)
+        rate = 0;
+    else if (period)
+        rate = (100000000UL/period + 5)/10;
+    if (signature != last_signature || rate != last_rate) {
         last_signature = signature;
+        last_rate      = rate;
         settle         = 4;
     } else if (settle && --settle == 0) {
         status.generation++;

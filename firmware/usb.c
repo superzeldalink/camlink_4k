@@ -27,6 +27,8 @@ enum usb_speed usb_get_speed(void)
     return usb_speed;
 }
 
+volatile int usb_host_seen;
+
 /* USB liveness, polled periodically (~40ms): SuperSpeed link in U0 with the ITP frame counter
  * advancing, or in U1/U2/U3 (low power/suspended), or no VBUS. LTSSM encodings measured on
  * hardware: 0x08-0x0a polling, 0x10 U0, 0x13 U3 (autosuspend), 0x18-0x19 recovery. USB2 mode
@@ -62,7 +64,8 @@ int usb_alive(void)
     }
     last_pending = pending;
 #endif
-    if (usb_speed != USB_SUPER_SPEED)
+    /* No host yet (charger): nothing to lose, the boot guard handles it. */
+    if (!usb_host_seen || usb_speed != USB_SUPER_SPEED)
         return 1;
     ltssm    = reg_read(FX3_LNK_LTSSM_STATE) & 0x3f;
     framecnt = reg_read(FX3_PROT_FRAMECNT);
@@ -332,6 +335,7 @@ static void usb_setup_dispatch(uint32_t dat0, uint32_t dat1)
         .length       = (dat1 >> 16) & 0xffff,
     };
     usb_ep0_wlength = setup.length;
+    usb_host_seen   = 1;
     flog_setup(setup.request_type, setup.request, setup.value, setup.index, setup.length);
     if (setup.request_type & USB_DIR_IN)
         reg_write(FX3_DEV_EPI_XFER_CNT, setup.length);
@@ -375,6 +379,7 @@ static void usb_lnk_isr(void)
         usb_connect_high_speed();
     }
     if (req & FX3_LNK_INTR_LTSSM_CONNECT) {
+        usb_host_seen = 1;
         uvc_bus_reset();
         usb_connect_super_speed();
     }
@@ -385,8 +390,10 @@ static void usb_dev_ctl_isr(void)
     uint32_t req = reg_read(FX3_DEV_CTRL_INTR) & reg_read(FX3_DEV_CTRL_INTR_MASK);
     reg_write(FX3_DEV_CTRL_INTR, req);
 
-    if (req & FX3_DEV_CTRL_INTR_URESET)
+    if (req & FX3_DEV_CTRL_INTR_URESET) {
+        usb_host_seen = 1;
         uvc_bus_reset();
+    }
     if (req & FX3_DEV_CTRL_INTR_SUDAV) {
         reg_write(FX3_DEV_EPO_CS + 0, FX3_DEV_EPO_CS_VALID);
         reg_write(FX3_DEV_EPI_CS + 0, FX3_DEV_EPI_CS_VALID);

@@ -405,18 +405,38 @@ static void video_start(void)
     fpga_stream_start(&v);
 }
 
+/* Video data sent to the host (KB/s). HDMI: every input frame is sent, whatever frame rate the host
+ * asked for (1440p60 input, 30 fps asked: the bus clock of 30 fps skipped 4% of the frames; 60 fps
+ * input, 120 asked: full speed for nothing, with its audio clicks). Pattern: the rate asked for. */
+static uint32_t video_rate;
+
+static uint32_t video_rate_get(void)
+{
+    const struct uvc_format *format = &uvc_formats[commit.bFormatIndex - 1];
+    const struct uvc_frame *frame = uvc_frame(&commit);
+    const struct it6802_status *hdmi = it6802_get_status();
+    uint32_t fps = 10000000UL/commit.dwFrameInterval;
+    /* Same conditions as in video_start: 4:2:0 only from an input of the same size. */
+    int direct = hdmi->hactive == frame->width && hdmi->vactive == frame->height;
+
+    if (hdmi->stable && hdmi->hactive && hdmi->vactive && (direct || !format->m420)) {
+        uint32_t period = fpga_hdmi_frame_period(); /* 100MHz cycles. */
+        if (period)
+            fps = (100000000UL + period/2)/period;
+        else if (fps < 60)
+            fps = 60; /* Not measured yet: re-evaluated once it is (it6802_track_changes). */
+    }
+    if (fps > 240)
+        fps = 240;
+    return (uint32_t)frame->width*frame->height/1000*fps*(format->m420 ? 3 : 4)/2;
+}
+
 /* Audio packets per GPIF thread switch: 4K30/1440p60/1080p120 video needs ~all the GPIF bandwidth (each thread switch
  * costs 2 x switch_guard idle cycles, see software/throughput_model.py): batch >= 4 (+3ms audio
  * latency). */
 static int streams_audio_batch(void)
 {
-    if (streaming && audio_batch < 4) {
-        const struct uvc_frame *frame = uvc_frame(&commit);
-        uint32_t fps = 10000000UL/commit.dwFrameInterval;
-        if ((uint32_t)frame->width*frame->height*fps >= 200000000UL)
-            return 4;
-    }
-    return audio_batch;
+    return (streaming && audio_batch < 4 && video_rate >= 300000UL) ? 4 : audio_batch;
 }
 
 /* Bus clock: full speed only for the modes that need it (4K30/1080p120), 89.6MHz for 1440p60. At 100.8MHz the slowest
@@ -425,16 +445,12 @@ static int clock_override, clock_drive;
 
 static void streams_clock(void)
 {
-    int div = GPIF_CLK_DIV_X2_SLOW;
-    if (streaming) {
-        const struct uvc_frame *frame = uvc_frame(&commit);
-        uint32_t fps = 10000000UL/commit.dwFrameInterval;
-        uint32_t rate = (uint32_t)frame->width*frame->height*fps;
-        if (rate >= 240000000UL)      /* 4K30, 1080p120. */
-            div = GPIF_CLK_DIV_X2;
-        else if (rate >= 200000000UL) /* 1440p60. */
-            div = GPIF_CLK_DIV_X2_MID;
-    }
+    int div = GPIF_CLK_DIV_X2_SLOW; /* 322MB/s. */
+    video_rate = streaming ? video_rate_get() : 0;
+    if (video_rate >= 345000UL)      /* 4K30, 1080p120. */
+        div = GPIF_CLK_DIV_X2;
+    else if (video_rate >= 300000UL) /* 1440p60: 332MB/s of 358MB/s. */
+        div = GPIF_CLK_DIV_X2_MID;
     gpif_clock(clock_override ? clock_override : div, clock_drive);
 }
 

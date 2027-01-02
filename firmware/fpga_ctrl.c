@@ -165,10 +165,16 @@ void fpga_watchdog_init(void)
     gpio_setup_output(HEARTBEAT_GPIO, 0);
 }
 
+static uint8_t usb_dead;
+
+int fpga_watchdog_usb_ok(void)
+{
+    return usb_dead == 0;
+}
+
 void fpga_watchdog_service(void)
 {
     static uint32_t calls;
-    static uint8_t  dead;
     /* Main loop: ~285k iterations/s (upstream PR #6), so ~35 checks/s. */
     if (heartbeat_on && (++calls & 0x1fff) == 0) {
         /* USB dead for ~3s (e.g. host gave up on the device): heartbeat stopped, the FPGA resets
@@ -176,8 +182,8 @@ void fpga_watchdog_service(void)
 #ifdef FREEZE_LOG
         flog_tick(it6802_get_status()->present, it6802_get_status()->sys_status & 1); /* Bit 0: 5V. */
 #endif
-        dead = usb_alive() ? 0 : (dead < 255 ? dead + 1 : dead);
-        if (dead > 100)
+        usb_dead = usb_alive() ? 0 : (usb_dead < 255 ? usb_dead + 1 : usb_dead);
+        if (usb_dead > 100)
             return;
         heartbeat_level ^= 1;
         gpio_set(HEARTBEAT_GPIO, heartbeat_level);

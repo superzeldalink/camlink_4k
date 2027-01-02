@@ -19,6 +19,10 @@ CFLAGS += -DFX3_PLL_FBDIV=$(PLL_FBDIV)
 ifdef FREEZE_LOG
 CFLAGS += -DFREEZE_LOG
 endif
+# Test build for a first start from the flash: removes itself from the flash when started (bootguard.c).
+ifdef ONE_START
+CFLAGS += -DONE_START
+endif
 ifdef NO_FLASH_BOOT
 CFLAGS += -DNO_FLASH_BOOT
 endif
@@ -27,7 +31,7 @@ DMA_BUF_SIZE ?= 32768
 CFLAGS += -DGPIF_DMA_BUF_SIZE=$(DMA_BUF_SIZE)
 LDFLAGS = -nostartfiles -static -T fx3.ld -Wl,--gc-sections -Wl,-Map,$(BUILD)/fx3.map
 
-OBJS = start.o fx3.o usb.o usb_desc.o fpga.o i2c.o gpif.o fpga_ctrl.o sdram.o uvc.o it6802.o spi_flash.o freezelog.o main.o
+OBJS = start.o fx3.o usb.o usb_desc.o fpga.o i2c.o gpif.o fpga_ctrl.o sdram.o uvc.o it6802.o spi_flash.o freezelog.o bootguard.o main.o
 OBJS := $(addprefix $(BUILD)/,$(OBJS))
 
 all: $(BUILD)/fx3.img

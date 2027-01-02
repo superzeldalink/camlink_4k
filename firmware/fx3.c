@@ -9,6 +9,7 @@
  */
 
 #include "fx3.h"
+#include "bootguard.h"
 
 #include <rdb/gctl.h>
 #include <rdb/gpio.h>
@@ -40,7 +41,8 @@ void gctl_init_clock(void)
     if (reg_get_field(FX3_GCTL_PLL_CFG, FBDIV) != FX3_PLL_FBDIV) {
         reg_set_field(FX3_GCTL_PLL_CFG, FBDIV, FX3_PLL_FBDIV);
         delay_us(10);
-        while (!(reg_read(FX3_GCTL_PLL_CFG) & FX3_GCTL_PLL_CFG_PLL_LOCK));
+        /* Bounded: the boot guard, which counts this start, runs after. */
+        for (uint32_t i = 0; i < 1000000 && !(reg_read(FX3_GCTL_PLL_CFG) & FX3_GCTL_PLL_CFG_PLL_LOCK); i++);
         delay_us(10);
     }
 }
@@ -79,27 +81,64 @@ void gctl_hard_reset(void)
 
 void __attribute__((interrupt("FIQ"))) fiq_handler(void)
 {
+    boot_trace.fiqs++;
+    boot_trace_save();
     gctl_hard_reset();
 }
 
-static void watchdog_write(uint32_t addr, uint32_t value, uint32_t mask)
+static int watchdog_write(uint32_t addr, uint32_t value, uint32_t mask)
 {
     /* Read-back wait bounded by iterations (used before the clock setup, delay_us uncalibrated). */
     reg_write(addr, value);
-    for (uint32_t i = 0; i < 1000000 && (reg_read(addr) & mask) != (value & mask); i++);
+    for (uint32_t i = 0; i < 100000; i++)
+        if ((reg_read(addr) & mask) == (value & mask))
+            return 0;
+    return -1;
 }
 
-void boot_watchdog_start(uint32_t ticks)
+/* One try. The expiry flag and the count are checked with the timer running, before its FIQ is enabled:
+ * after a power up the first writes may not have landed yet, and a timer started from 0 expires at
+ * once (suspected cause of the first start after a power up going back to the boot ROM). */
+static int boot_watchdog_arm(uint32_t ticks)
 {
-    reg_write(FX3_VIC_INT_CLEAR, 1UL << IRQ_WATCHDOG);
+    uint32_t count;
     watchdog_write(FX3_GCTL_WATCHDOG_CS, WATCHDOG_CS(3), FX3_GCTL_WATCHDOG_CS_MODE0_MASK);
-    watchdog_write(FX3_GCTL_WATCHDOG_CS, WATCHDOG_CS(3) | FX3_GCTL_WATCHDOG_CS_INTR0, 0); /* INTR0: write 1 to clear. */
-    for (uint32_t i = 0; i < 1000000 && (reg_read(FX3_GCTL_WATCHDOG_CS) & FX3_GCTL_WATCHDOG_CS_INTR0); i++);
-    watchdog_write(FX3_GCTL_WATCHDOG_TIMER0, ticks, ~0UL);
-    watchdog_write(FX3_GCTL_WATCHDOG_CS, WATCHDOG_CS(1), FX3_GCTL_WATCHDOG_CS_MODE0_MASK);
+    delay_us(300); /* ~10 cycles at 32.768kHz. */
+    if (watchdog_write(FX3_GCTL_WATCHDOG_TIMER0, ticks, ~0UL))
+        return -1;
+    delay_us(300);
+    reg_write(FX3_GCTL_WATCHDOG_CS, WATCHDOG_CS(3) | FX3_GCTL_WATCHDOG_CS_INTR0); /* INTR0: write 1 to clear. */
+    for (uint32_t i = 0; i < 100000 && (reg_read(FX3_GCTL_WATCHDOG_CS) & FX3_GCTL_WATCHDOG_CS_INTR0); i++);
+    if (watchdog_write(FX3_GCTL_WATCHDOG_CS, WATCHDOG_CS(1), FX3_GCTL_WATCHDOG_CS_MODE0_MASK))
+        return -1;
+    delay_us(300);
+    count = reg_read(FX3_GCTL_WATCHDOG_TIMER0);
+    if ((reg_read(FX3_GCTL_WATCHDOG_CS) & FX3_GCTL_WATCHDOG_CS_INTR0) || count > ticks || count < ticks/2)
+        return -1;
+    return 0;
+}
+
+int boot_watchdog_start(uint32_t ticks)
+{
+    int ret = -1, tries = 0;
+    reg_write(FX3_VIC_INT_CLEAR, 1UL << IRQ_WATCHDOG);
+    while (ret && tries < 8) {
+        ret = boot_watchdog_arm(ticks);
+        tries++;
+    }
+    boot_trace.timer[2] = reg_read(FX3_GCTL_WATCHDOG_CS);
+    boot_trace.timer[3] = reg_read(FX3_GCTL_WATCHDOG_TIMER0);
+    boot_trace.timer[4] = tries;
+    boot_trace.timer[5] = !ret;
+    boot_trace_save();
+    if (ret) {
+        watchdog_write(FX3_GCTL_WATCHDOG_CS, WATCHDOG_CS(3), FX3_GCTL_WATCHDOG_CS_MODE0_MASK);
+        return -1;
+    }
     reg_set(FX3_VIC_INT_SELECT, 1UL << IRQ_WATCHDOG); /* FIQ. */
     reg_write(FX3_VIC_INT_ENABLE, 1UL << IRQ_WATCHDOG);
     fiq_enable();
+    return 0;
 }
 
 void boot_watchdog_stop(void)

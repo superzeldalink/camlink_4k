@@ -147,7 +147,7 @@ enum {
 void gctl_init_clock(void);
 void gctl_init_iomatrix(uint32_t alt_func);
 void gctl_hard_reset(void) __attribute__((noreturn));
-void boot_watchdog_start(uint32_t ticks); /* 32.768kHz ticks. */
+int  boot_watchdog_start(uint32_t ticks); /* 32.768kHz ticks. Returns -1 when the timer does not start. */
 void boot_watchdog_stop(void);
 void delay_us(uint32_t us);
 
@@ -269,5 +269,6 @@ void usb_pause_in_ep(uint8_t ep, int pause);
 void usb_reset_in_ep(uint8_t ep);
 enum usb_speed usb_get_speed(void);
 int  usb_alive(void); /* Link/host alive (see usb.c). */
+extern volatile int usb_host_seen; /* A host talked to the device (reset, SuperSpeed link or request). */
 
 #endif /* FX3_H */
