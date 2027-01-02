@@ -128,6 +128,7 @@ clicks on the right.
 | `0x7C`  | OUT       | Bus clock, value: 0 auto, 8-16 `div_x2`; index: pin drive, 0 unchanged, 1-4.         |
 | `0x7D`  | IN        | Audio repair counters (4x32-bit): packets, repaired, consumer full, bad sizes.       |
 | `0x7E`  | OUT       | Audio repair, value: 0 off (next audio start), 1 fast bus clocks (default), 2 always. |
+| `0x7F`  | IN        | Boot guard state (14x32-bit, `struct boot_trace` in `firmware/bootguard.h`).         |
 
 `0x75` (stats) also returns the USB rescues and the registers found at the last one (6x32-bit).
 
@@ -185,11 +186,34 @@ The unit serial number is stored as a USB string descriptor inside the FX3 image
 | `0x000000` | CamLink 4K FX3 boot image (read by the FX3 boot ROM).                    |
 | `0x040000` | Stock bitstream header + bitstream, left untouched (stock image RAM-load). |
 | `0x100000` | 256-byte header: size (LE32), ~size, magic `LCLK`, then the bitstream.    |
+| `0x3E0000` | Boot guard log, one byte per start from the flash (blank on stock).       |
 | `0x3F0000` | Stock settings (untouched).                                               |
 
 At startup the FX3 firmware loads the `LCLK` bitstream (if valid) and initializes the IT6802.
 Tools: `camlink.py flash-bitstream`, `flash-fx3`, `flash-dump`, `fpga-boot`, and `flash-recover`
 (erases block 0 and resets: the boot ROM falls back to the USB bootloader `04b4:00f3`).
+
+### Bus clock and source frame rate
+
+Every input frame is sent to the host, whatever frame rate it asked for, so the bus clock follows the measured input
+rate (the rate asked for only counts for the test pattern). Seen with 1440p60 input and 30 fps asked: at the clock
+of 30 fps the card skipped 4% of the frames. This case is only simulated with the fix.
+
+### Boot guard
+
+The boot ROM only goes to the USB bootloader when the flash has no valid image, and the boot watchdog resets the
+chip when no host configures it. With a valid image that never gets USB working, this loops and the card cannot be
+recovered over USB. `firmware/bootguard.c` counts the starts in the flash and, after 8 failed ones in a row (or 24
+without any host), removes the boot image, so the card ends in the bootloader. Starts on a charger have the higher
+limit. By hand: unplug within ~5s of plugging, 8 times in a row, then plug once more.
+
+The boot timer start was also reworked: it could expire at once after a power up (suspected cause of RAM loads that
+only worked the second time). Since then, the first load after a power up worked 5 times out of 5.
+
+Seen on one card: 3 starts from the flash, counted as good, and the image removing itself (`make ONE_START=1`, a test
+build that does it at its first start). **Simulated only**: the removal after failed starts and the charger case
+(`tests/test_bootguard.c`, `tests/test_boottimer.c`). Not covered: a hang before the guard runs (timer, clocks, GPIO
+setup).
 
 ## Stock USB Behaviour
 

@@ -39,6 +39,9 @@ with the unmodified bitstream of release `2026_10_12`:
   repaired otherwise ([doc/HARDWARE.md](doc/HARDWARE.md#audio-clicks-dq29)).
 - **Colours**: red/blue no longer exchanged with YCbCr sources at 1080p60 and 1440p60.
 - **USB**: the video endpoint is paused before a mode switch cuts it off (freezes).
+- **Bus clock**: follows the frame rate of the source, not the one the host asked for (skipped frames).
+- **Boot**: a firmware that repeatedly fails to start from the flash removes itself, back to the USB bootloader; boot
+  timer fixed after a power up ([doc/HARDWARE.md](doc/HARDWARE.md#boot-guard)).
 - **macOS**: backup and flash tools ([software/macos](software/macos)).
 
 | NV12 mode | Tested with                     |
@@ -52,9 +55,9 @@ with the unmodified bitstream of release `2026_10_12`:
 **Sources may not see the new modes.** On the tested unit, they read the EDID from a separate memory that this
 firmware cannot write, and that still held the stock EDID ([doc/HARDWARE.md](doc/HARDWARE.md#edid-seen-by-the-source)).
 
-> **Experimental**: tested on a single Cam Link 4K, on macOS, with the firmware running from RAM only (never booted
-> from the flash). Long sessions and repeated mode switches are not validated, and after a power up the
-> firmware usually has to be loaded twice (not understood).
+> **Experimental**: tested on a single Cam Link 4K, on macOS. It boots from the flash there (3 power ups so far), and
+> going back to the stock firmware worked. Long sessions, repeated mode switches and the automatic removal
+> after failed starts are not validated on hardware.
 
 ## Inside
 
@@ -197,7 +200,8 @@ LiteX): `python3 software/validate.py`.
 
 - `camlink.py flash-recover` erases the FX3 image (block 0): the FX3 boot ROM then falls back to the
   USB bootloader (`04b4:00f3`), where `camlink.py boot` loads the firmware to RAM again.
-- A firmware that never enumerates returns to the bootloader by itself (boot watchdog).
+- A firmware that never enumerates returns to the bootloader by itself: at once when loaded to RAM (boot watchdog),
+  after 8 failed starts in a row from the flash (boot guard, this fork only).
 - Back to stock: `camlink.py flash-recover` then `camlink.py boot` (firmware running from RAM), then
   `camlink.py flash-write flash_a.bin --force` (whole flash: erase/program/verify), power cycle.
 - Stock FX3 image in RAM without touching the flash (comparisons):
