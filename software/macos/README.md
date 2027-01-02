@@ -28,8 +28,15 @@ Nothing is written without `--commit`.
 | `test-write` | Writes one unused block, then blanks it                                 | Yes, one card       |
 | `prepare`    | Writes the FPGA bitstream, then blanks the boot block                   | Yes, one card       |
 | `try`        | Runs the new firmware from RAM, no flash write                          | Yes, one card       |
-| `finish`     | Writes the new firmware to the boot block                               | **No, simulated only** |
-| `restore`    | Back to the stock backup                                                | **No, simulated only** |
+| `finish`     | Writes the new firmware to the boot block                               | Yes, one card       |
+| `restore`    | Back to the stock backup                                                | Yes, one card       |
+
+`test-write` also works with the new firmware running: it then tests that firmware's own flash code, which its
+boot guard needs. Run it before `finish`, and run both **right after a fresh `try`, before any video app opens**:
+after a capture, the first large flash read once froze the card (nothing was written).
+
+A firmware built with `make ONE_START=1` removes itself from the flash as soon as it starts: installed with
+`finish`, it tries a start from the flash once. Worth doing before the permanent `finish`.
 
 After `prepare`, the card starts in the FX3 USB bootloader and the stock firmware no longer runs: each
 power up needs a `try`, until `finish` or `restore`.
@@ -43,9 +50,12 @@ python3 camlink_flash.py try     --backup stock.bin --fx3 fx3.img --bit camlink_
   `fx3.img` built from this fork).
 - On the tested card, the DRAM leveling of that release's `fx3.img` failed (no NV12 video). The firmware of
   this fork works there. **Do not `finish` with a firmware that has not been tested with `try`.**
-- After a power up, the first `try` often does not come back: run it again (not understood).
+  `finish` refuses a firmware without the boot guard ([doc/HARDWARE.md](../../doc/HARDWARE.md)), the original
+  releases included.
+- With the original releases, the first `try` after a power up often does not come back: run it again.
 
-Use at your own risk: a mistake here can leave the card unusable.
+Use at your own risk: a mistake here can leave the card unusable, and a firmware that hangs at the very start of a
+boot from the flash cannot be recovered over USB.
 
 ## Tests
 

@@ -13,8 +13,11 @@ REAL_POPEN = subprocess.Popen
 REAL = os.environ.get("CAMLINK_BACKUP")
 
 
+GUARD = b"CAMLINK-BOOT-GUARD-1\0"
+
+
 def new_images():
-    body = b"\x1c\x03" + ("0" * 13).encode("utf-16le") + b"NEWFW" + os.urandom(26000)
+    body = b"\x1c\x03" + ("0" * 13).encode("utf-16le") + b"NEWFW" + GUARD + os.urandom(26000)
     body += bytes(-len(body) % 4)
     img = b"CY\x1c\xb0" + struct.pack("<II", len(body) // 4, 0x40003000) + body
     img += struct.pack("<III", 0, 0x40003000,
@@ -55,6 +58,8 @@ class World:
             self.serial = F.find_serial_descriptor(img)[1]
             new = b"NEWFW" in img
             self.state = ("camlink" if self.new_works else "hung") if new else "stock"
+            if T.ONE_START_MARK in img and self.flash[:2] == b"CY":      # bootguard.c, ONE_START
+                self.flash[:T.BLOCK] = T.BLANK
         self.ram = {}
 
     # flash chip
@@ -364,6 +369,74 @@ class Tests(unittest.TestCase):
         self.ok(w, "test-write")
         self.assertEqual((w.wrote, bytes(w.flash)), ({T.SCRATCH_BLOCK}, self.stock))
 
+    def test_test_write_through_the_new_firmware(self):
+        w = World(self.stock)
+        self.ok(w, "prepare")
+        w.power_cycle()
+        self.ok(w, "try")
+        before, w.wrote = bytes(w.flash), set()
+        self.ok(w, "test-write", commit=False)
+        self.assertEqual(w.wrote, set())
+        self.ok(w, "test-write")
+        self.assertEqual((w.wrote, bytes(w.flash)), ({T.SCRATCH_BLOCK}, before))
+        w.drop = lambda op, addr: addr == 0x3E1000              # a write that never lands
+        self.assertEqual(self.run_tool(w, "test-write"), 1)
+        w.drop = None
+        self.assertEqual(bytes(w.flash), before)
+        w.flash[0x3E0000] = 0
+        self.assertEqual(self.run_tool(w, "test-write"), 1)     # the boot guard's log: left alone
+
+    def one_start_path(self):
+        img = self.fx3.replace(b"NEWFW" + GUARD, b"NEWFW" + GUARD)
+        body = bytearray(img[12:-12])
+        i = body.index(GUARD) + len(GUARD) + 64
+        body[i:i + 20] = b"CAMLINK-ONE-START-1\0"
+        img = img[:12] + bytes(body) + struct.pack("<III", 0, 0x40003000,
+            sum(struct.unpack(f"<{len(body) // 4}I", body)) & 0xFFFFFFFF)
+        path = os.path.join(self.tmp.name, "one")
+        with open(path, "wb") as fh:
+            fh.write(img)
+        return path
+
+    def test_whole_plan(self):
+        """Way back, one start from the flash, then the permanent install, then the way back again."""
+        w = World(self.stock)
+        self.ok(w, "prepare")
+        w.power_cycle()
+        self.ok(w, "try")
+        self.ok(w, "test-write")
+        self.ok(w, "restore")
+        self.assertStock(w)
+        self.ok(w, "prepare")
+        w.power_cycle()
+        self.assertEqual(w.state, "bootloader")
+        self.ok(w, "try")
+        with mock.patch.dict(self.paths, fx3=self.one_start_path()):
+            self.ok(w, "finish")
+        self.assertIn("one-start", self.text)
+        w.power_cycle()
+        self.assertEqual(w.state, "camlink")
+        w.power_cycle()
+        self.assertEqual(w.state, "bootloader")
+        self.ok(w, "try")
+        self.ok(w, "finish")
+        self.assertNotIn("one-start", self.text)
+        for _ in range(3):
+            w.power_cycle()
+            self.assertEqual(w.state, "camlink")
+        self.ok(w, "restore")
+        self.assertStock(w)
+
+    def test_power_cut_during_the_one_start_install(self):
+        def make():
+            w = World(self.stock)
+            self.ok(w, "prepare")
+            w.power_cycle()
+            self.ok(w, "try")
+            return w
+        with mock.patch.dict(self.paths, fx3=self.one_start_path()):
+            self.check_cuts(make, "finish")
+
     def test_refusals(self):
         other = stock_flash("B00OTHER12345")
         w = World(other)
@@ -386,6 +459,35 @@ class Tests(unittest.TestCase):
                 T.check_fx3(bad)
         with self.assertRaises(B.CardError):
             T.check_bitstream(self.bit.replace(bytes.fromhex("41111043"), bytes.fromhex("41113043")))
+
+    def test_no_permanent_install_without_boot_guard(self):
+        w = World(self.stock)
+        self.ok(w, "prepare")
+        w.power_cycle()
+        plain = bytearray(self.fx3)
+        i = plain.index(GUARD)
+        plain[i] ^= 4                       # "GAMLINK..."
+        n = struct.unpack_from("<I", plain, 4)[0]
+        struct.pack_into("<I", plain, len(plain) - 4,
+                         sum(struct.unpack_from(f"<{n}I", plain, 12)) & 0xFFFFFFFF)
+        path = os.path.join(self.tmp.name, "plain")
+        with open(path, "wb") as fh:
+            fh.write(plain)
+        with mock.patch.dict(self.paths, fx3=path):
+            self.ok(w, "try")
+            ops = w.ops
+            self.assertEqual(self.run_tool(w, "finish"), 1)
+            self.assertIn("no boot guard", self.text)
+            self.assertEqual(w.ops, ops)
+
+    def test_restore_after_the_firmware_removed_itself(self):
+        w = self.installed()
+        w.flash[:2] = bytes(2)              # bootguard.c: signature, then the block, then its log
+        w.flash[0x3E0000:0x3E0009] = b"\0" + b"\x0f" * 7 + b"\0"
+        w.power_cycle()
+        self.assertEqual(w.state, "bootloader")
+        self.ok(w, "restore")
+        self.assertStock(w)
 
     def test_blocks_outside_the_plan_are_refused(self):
         w = World(self.stock)

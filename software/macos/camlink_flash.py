@@ -31,6 +31,8 @@ PAGE, BLOCK = F.PAGE_SIZE, F.ERASE_BLOCK
 BLANK = b"\xff" * BLOCK
 SETTINGS_BLOCK = F.SETTINGS // BLOCK        # last video format; the stock firmware maintains it
 SCRATCH_BLOCK = 0x3E                        # unused by both firmwares
+BOOT_GUARD_MARK = b"CAMLINK-BOOT-GUARD-"
+ONE_START_MARK = b"CAMLINK-ONE-START-"
 NEW_BIT_HDR, NEW_BIT_END = 0x100000, 0x3E0000   # CamLink 4K bitstream area, blank on stock
 NEW_BIT_MAGIC = 0x4B4C434C                  # "LCLK"
 
@@ -417,6 +419,14 @@ def check_fx3(img):
         raise CardError("FX3 image does not fit in the first flash block")
 
 
+def check_guard(img):
+    """Permanent install only: a firmware in the boot block that never gets USB working would keep the
+    card out of the bootloader for good, unless it removes itself (firmware/bootguard.h)."""
+    if BOOT_GUARD_MARK not in img:
+        raise CardError("this firmware has no boot guard: if it failed to start from the flash, the card "
+                        "could not be recovered over USB. Not installing it (`try` still works)")
+
+
 def check_bitstream(bit):
     head = bit[:4096]
     if b"\xff\xff\xbd\xb3" not in head:
@@ -464,28 +474,42 @@ def dry_run():
     return 0
 
 
+def test_scratch(card, commit):
+    if card.read_block(SCRATCH_BLOCK) != BLANK:
+        raise CardError("the test block is not blank; leaving it alone")
+    print(f"test block 0x{SCRATCH_BLOCK * BLOCK:06x} is blank and unused")
+    if not commit:
+        return dry_run()
+    pattern = b"".join(hashlib.sha256(struct.pack("<I", i)).digest() for i in range(BLOCK // 32))
+    with uninterrupted():
+        try:
+            card.write_block(SCRATCH_BLOCK, pattern, hold_first=True)
+            print("  pattern written and verified")
+        finally:
+            card.write_block(SCRATCH_BLOCK, BLANK, hold_first=False)
+            print("  block blank again")
+    return None
+
+
 def cmd_test_write(args, env):
     env.need_usb()
+    if find_state(env) == "camlink":    # the new firmware's own flash code, used by its boot guard
+        d = one_usb(env, CAMLINK)
+        try:
+            done = test_scratch(CamlinkCard(d, [SCRATCH_BLOCK] if args.commit else [], env), args.commit)
+        finally:
+            d.close()
+        if done is None:
+            print("\nWriting flash through the new firmware works.")
+        return 0
     need_stock(env)
     hid = env.open_stock()
     try:
         card = WritableCard(hid, [SCRATCH_BLOCK] if args.commit else [], env)
         card.versions()
         with update_mode(card):
-            if card.read_block(SCRATCH_BLOCK) != BLANK:
-                raise CardError("the test block is not blank; leaving it alone")
-            print(f"test block 0x{SCRATCH_BLOCK * BLOCK:06x} is blank and unused")
-            if not args.commit:
-                return dry_run()
-            pattern = b"".join(hashlib.sha256(struct.pack("<I", i)).digest()
-                               for i in range(BLOCK // 32))
-            with uninterrupted():
-                try:
-                    card.write_block(SCRATCH_BLOCK, pattern, hold_first=True)
-                    print("  pattern written and verified")
-                finally:
-                    card.write_block(SCRATCH_BLOCK, BLANK, hold_first=False)
-                    print("  block blank again")
+            if test_scratch(card, args.commit) is not None:
+                return 0
     finally:
         hid.close()
     print("\nWriting flash from this Mac works.")
@@ -573,6 +597,7 @@ def cmd_try(args, env):
 def cmd_finish(args, env):
     env.need_usb()
     _, serial, image, with_bit, bit_blocks = load_target(args)
+    check_guard(image)
     state = find_state(env)
     if state != "camlink":
         raise CardError(f"`finish` needs the new firmware running, from `try` "
@@ -593,6 +618,8 @@ def cmd_finish(args, env):
         if now[:PAGE] != b"\xff" * PAGE:
             raise CardError("the boot block holds something else; run `restore` first")
         print("\nplan: write the boot firmware (1 block at 0x000000)")
+        if ONE_START_MARK in image:
+            print("  one-start test firmware: starts from the flash once, then is gone")
         if not args.commit:
             return dry_run()
         with uninterrupted():
