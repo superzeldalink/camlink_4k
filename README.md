@@ -158,8 +158,9 @@ bash tests/run.sh                       # Host tests of this fork's firmware cha
 
 ### Install
 
-> The releases are those of the original project: they do **not** include the changes of this fork, which has to be
-> built from source (FX3 firmware only, the bitstream is unchanged).
+> Firmware with the changes of this fork: [releases of this fork](https://github.com/superzeldalink/camlink_4k/releases)
+> (install steps for macOS in the release notes). The steps below are those of the original project and its releases,
+> which do **not** include these changes.
 
 Release binaries (FX3 firmware, ECP5 bitstream, CSR map) are on the
 [Releases](https://github.com/enjoy-digital/camlink_4k/releases) page; the host tool only needs
